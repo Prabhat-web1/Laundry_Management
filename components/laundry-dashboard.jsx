@@ -2,7 +2,7 @@
 import { ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Camera, Check, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Clock3, Droplets, FileWarning, ImagePlus, LayoutDashboard, LogOut, Menu, Moon, PackageCheck, Plus, Search, Settings, ShieldCheck, Shirt, Sparkles, Sun, Trash2, WashingMachine, X, } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { disputeSchema, loginSchema, requestSchema, registerSchema, } from "@/lib/validation";
+import { disputeSchema, loginSchema, requestSchema, registerSchema, validateRequestSchedule, } from "@/lib/validation";
 const stages = ["REQUESTED", "COLLECTED", "WASHING", "DRYING", "READY", "DELIVERED"];
 const stageLabels = {
     REQUESTED: "Request placed", COLLECTED: "Collected", WASHING: "Washing", DRYING: "Drying", READY: "Ready for pickup", DELIVERED: "Delivered",
@@ -31,7 +31,10 @@ async function api(url, init) {
         }
     }
     if (!response.ok) {
-        throw new Error(data?.error || `Request failed with status ${response.status}.`);
+        const error = new Error(data?.error || `Request failed with status ${response.status}.`);
+        error.code = data?.code;
+        error.status = response.status;
+        throw error;
     }
     return data ?? {};
 }
@@ -737,7 +740,7 @@ function RequestModal({ user, onClose, onCreated }) {
     const [items, setItems] = useState([{ name: "", quantity: 1 }]);
     const [pickupAt, setPickupAt] = useState(displayDateTimeOffset(2));
     const [dropOffAt, setDropOffAt] = useState(displayDateTimeOffset(4));
-    const [expectedAt, setExpectedAt] = useState(displayDateTimeOffset(30));
+    const [expectedAt, setExpectedAt] = useState(displayDateTimeOffset(24 * 8));
     const [notes, setNotes] = useState("");
     const [error, setError] = useState("");
     const mutation = useMutation({ mutationFn: (body) => api("/api/requests", { method: "POST", body: JSON.stringify(body) }), onSuccess: onCreated, onError: (e) => setError(e.message) });
@@ -750,6 +753,11 @@ function RequestModal({ user, onClose, onCreated }) {
             setError(parsed.error.issues[0]?.message ?? "Review the collection details.");
             return;
         }
+        const scheduleError = validateRequestSchedule(parsed.data, new Date());
+        if (scheduleError) {
+            setError(scheduleError);
+            return;
+        }
         mutation.mutate(parsed.data);
     };
     return <Modal title="Plan a laundry collection" eyebrow="NEW LAUNDRY REQUEST" onClose={onClose}><form className="modal-form" onSubmit={submit}><div className="profile-recap"><span className="avatar">{user.name.charAt(0)}</span><div><strong>{user.name}</strong><span>{user.hostel} · Room {user.room} · {user.studentId}</span></div><span className="verified-chip"><ShieldCheck size={13}/>Verified profile</span></div><fieldset className="form-fieldset"><legend>What’s going in the wash?</legend><p className="field-hint">Add every clothing type to this one collection. Choose a suggestion or type a custom item name, then set its quantity.</p><datalist id="laundry-item-suggestions"><option value="T-shirt"/><option value="Shirt"/><option value="Pants"/><option value="Shorts"/><option value="Jeans"/><option value="Socks"/><option value="Bedsheet"/><option value="Pillowcase"/><option value="Towel"/><option value="Hoodie"/><option value="Jacket"/><option value="Kurta"/></datalist><div className="item-form-list">{items.map((item, index) => <div className="item-form-row" key={index}><label className="field-grow">Item name<input list="laundry-item-suggestions" placeholder="Select or type e.g. T-shirt" value={item.name} onChange={(event) => setItems(items.map((entry, i) => i === index ? { ...entry, name: event.target.value } : entry))} required maxLength={60}/></label><label className="quantity-field">Qty<input aria-label={`Quantity for ${item.name || ("item " + (index + 1))}`} type="number" min="1" max="99" value={item.quantity} onChange={(event) => setItems(items.map((entry, i) => i === index ? { ...entry, quantity: Number(event.target.value) } : entry))} required/></label>{items.length > 1 && <button className="icon-button remove-item" type="button" aria-label={`Remove ${item.name || ("item " + (index + 1))}`} onClick={() => setItems(items.filter((_, i) => i !== index))}><X size={15}/></button>}</div>)}</div><button className="add-item" type="button" onClick={() => setItems([...items, { name: "", quantity: 1 }])}><Plus size={14}/>Add another item</button></fieldset><div className="form-two"><label>Collection window<input type="datetime-local" value={pickupAt} onChange={(event) => setPickupAt(event.target.value)} required/></label><label>Drop-off to laundry<input type="datetime-local" value={dropOffAt} onChange={(event) => setDropOffAt(event.target.value)} required/></label></div><label>Expected completion<input type="datetime-local" value={expectedAt} onChange={(event) => setExpectedAt(event.target.value)} required/><span className="field-hint">We’ll use this as your expected return time.</span></label><label>Care notes <span className="optional-label">Optional</span><textarea placeholder="Delicates, separate darks, stain to check…" rows={2} maxLength={500} value={notes} onChange={(event) => setNotes(event.target.value)}/></label><div className="form-info"><PackageCheck size={15}/>A unique batch tag will be added as soon as you submit.</div>{error && <div className="form-error"><CircleHelp size={15}/>{error}</div>}<div className="modal-actions"><button type="button" className="button button-secondary" onClick={onClose}>Cancel</button><button className="button button-primary" disabled={mutation.isPending}>{mutation.isPending ? <span className="spinner spinner-light"/> : <>Create laundry request <ArrowRight size={15}/></>}</button></div></form></Modal>;
@@ -758,7 +766,7 @@ function RequestModalWithPhotos({ user, onClose, onCreated }) {
     const [items, setItems] = useState([{ name: "", quantity: 1 }]);
     const [pickupAt, setPickupAt] = useState(displayDateTimeOffset(2));
     const [dropOffAt, setDropOffAt] = useState(displayDateTimeOffset(4));
-    const [expectedAt, setExpectedAt] = useState(displayDateTimeOffset(30));
+    const [expectedAt, setExpectedAt] = useState(displayDateTimeOffset(24 * 8));
     const [notes, setNotes] = useState("");
     const [photoFiles, setPhotoFiles] = useState([]);
     const [error, setError] = useState("");
@@ -775,7 +783,11 @@ function RequestModalWithPhotos({ user, onClose, onCreated }) {
             }
             onCreated(created, photoError);
         },
-        onError: (requestError) => setError(requestError.message),
+        onError: (requestError) => {
+            setError(requestError.message);
+            if (requestError.code === "WEEKLY_REQUEST_LIMIT")
+                window.alert("Weekly limit reached: you can submit a maximum of 3 laundry batches this week.");
+        },
     });
     const submit = (event) => {
         event.preventDefault();
@@ -784,6 +796,11 @@ function RequestModalWithPhotos({ user, onClose, onCreated }) {
         const parsed = requestSchema.safeParse(payload);
         if (!parsed.success) {
             setError(parsed.error.issues[0]?.message ?? "Review the collection details.");
+            return;
+        }
+        const scheduleError = validateRequestSchedule(parsed.data, new Date());
+        if (scheduleError) {
+            setError(scheduleError);
             return;
         }
         mutation.mutate(parsed.data);

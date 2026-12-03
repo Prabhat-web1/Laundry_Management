@@ -49,6 +49,7 @@ model User {
   requests          LaundryRequest[]
   deliveryUpdates   DeliveryUpdate[]
   photos            LaundryPhoto[]
+  weeklyRequestQuotas WeeklyRequestQuota[]
 }
 
 model Session {
@@ -123,6 +124,17 @@ model LaundryPhoto {
 
   @@index([userId, createdAt])
   @@index([studentId, requestId])
+}
+
+model WeeklyRequestQuota {
+  id        String   @id @default(cuid())
+  userId    String
+  weekStart DateTime
+  count     Int      @default(0)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, weekStart])
+  @@index([weekStart])
 }
 
 model Dispute {

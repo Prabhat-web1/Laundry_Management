@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
-import { requestSchema } from "@/lib/validation";
+import { requestSchema, validateRequestSchedule } from "@/lib/validation";
+import { currentWeekBounds, MAX_BATCHES_PER_WEEK, weeklyLimitError } from "@/lib/request-limits";
 import { isDatabaseSchemaError, isDatabaseUnavailable } from "@/lib/prisma-errors";
 
 export const dynamic = "force-dynamic";
@@ -40,6 +41,55 @@ export async function GET(request) {
             return NextResponse.json({ error: "Could not load laundry requests." }, { status: 500 });
         }
     }
+async function createRequestWithWeeklyLimit({ user, data, now }) {
+    const hostelCode = String(user.hostel ?? "WL").replace(/[^a-z]/gi, "").slice(0, 2).toUpperCase() || "WL";
+    const { start, end } = currentWeekBounds(now);
+    let attempt = 0;
+    while (attempt < 3) {
+        try {
+            return await prisma.$transaction(async (tx) => {
+                await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${user.id}))`;
+                const weeklyCount = await tx.laundryRequest.count({ where: { userId: user.id, createdAt: { gte: start, lt: end } } });
+                if (weeklyCount >= MAX_BATCHES_PER_WEEK)
+                    throw weeklyLimitError(weeklyCount);
+
+                const totalRequestCount = await tx.laundryRequest.count();
+                let suffix = totalRequestCount + 1;
+                let batchTag = null;
+                while (!batchTag) {
+                    const candidate = `${hostelCode}-${String(now.getFullYear()).slice(-2)}${String(suffix).padStart(2, "0")}`;
+                    const existing = await tx.laundryRequest.findUnique({ where: { batchTag: candidate }, select: { id: true } });
+                    if (!existing)
+                        batchTag = candidate;
+                    suffix += 1;
+                }
+
+                return tx.laundryRequest.create({
+                    data: {
+                        studentName: user.name,
+                        studentId: user.studentId,
+                        userId: user.id,
+                        room: user.room,
+                        hostel: user.hostel,
+                        phone: user.phone,
+                        items: JSON.stringify(data.items),
+                        pickupAt: new Date(data.pickupAt),
+                        dropOffAt: new Date(data.dropOffAt),
+                        expectedAt: new Date(data.expectedAt),
+                        notes: data.notes ?? "",
+                        batchTag,
+                    },
+                    include: { disputes: true },
+                });
+            }, { isolationLevel: "Serializable", maxWait: 5000, timeout: 10000 });
+        } catch (error) {
+            if (!["P2002", "P2034"].includes(error?.code) || attempt === 2)
+                throw error;
+            attempt += 1;
+        }
+    }
+}
+
 export async function POST(request) {
         try {
             const user = await getCurrentUser();
@@ -54,25 +104,10 @@ export async function POST(request) {
             if (!parsed.success)
                 return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Review the request details." }, { status: 400 });
             const now = new Date();
-            const hostelCode = String(user.hostel ?? "WL").replace(/[^a-z]/gi, "").slice(0, 2).toUpperCase() || "WL";
-            const count = await prisma.laundryRequest.count();
-            const result = await prisma.laundryRequest.create({
-                data: {
-                    studentName: user.name,
-                    studentId: user.studentId,
-                    userId: user.id,
-                    room: user.room,
-                    hostel: user.hostel,
-                    phone: user.phone,
-                    items: JSON.stringify(parsed.data.items),
-                    pickupAt: new Date(parsed.data.pickupAt),
-                    dropOffAt: new Date(parsed.data.dropOffAt),
-                    expectedAt: new Date(parsed.data.expectedAt),
-                    notes: parsed.data.notes ?? "",
-                    batchTag: `${hostelCode}-${String(now.getFullYear()).slice(-2)}${String(count + 1).padStart(2, "0")}`,
-                },
-                include: { disputes: true },
-            });
+            const scheduleError = validateRequestSchedule(parsed.data, now);
+            if (scheduleError)
+                return NextResponse.json({ error: scheduleError }, { status: 400 });
+            const result = await createRequestWithWeeklyLimit({ user, data: parsed.data, now });
             return NextResponse.json(result, { status: 201 });
         }
         catch (error) {
@@ -81,6 +116,9 @@ export async function POST(request) {
             }
             if (isDatabaseSchemaError(error)) {
                 return NextResponse.json({ error: "Database schema is not up to date. Run the database migration and try again." }, { status: 503 });
+            }
+            if (error?.code === "WEEKLY_REQUEST_LIMIT") {
+                return NextResponse.json({ error: error.message, code: error.code, weeklyCount: error.weeklyCount, weeklyLimit: MAX_BATCHES_PER_WEEK }, { status: 429 });
             }
             return NextResponse.json({ error: "Could not create the laundry request. Try again." }, { status: 500 });
         }
