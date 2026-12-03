@@ -602,6 +602,7 @@ function RequestDetailsModal({ request, onClose, canDelete = false, onDelete, de
 }
 function RequestModal({ user, onClose, onCreated }) {
     const [items, setItems] = useState([{ name: "", quantity: 1 }]);
+    const itemTotal = items.reduce((total, item) => total + (Number(item.quantity) || 0), 0);
     const [pickupAt, setPickupAt] = useState(displayDateTimeOffset(2));
     const [dropOffAt, setDropOffAt] = useState(displayDateTimeOffset(4));
     const [expectedAt, setExpectedAt] = useState(displayDateTimeOffset(30));
@@ -611,6 +612,10 @@ function RequestModal({ user, onClose, onCreated }) {
     const submit = (event) => {
         event.preventDefault();
         setError("");
+        if (itemTotal > 10) {
+            setError("A laundry request can contain a maximum of 10 clothes.");
+            return;
+        }
         const payload = { items, pickupAt: new Date(pickupAt).toISOString(), dropOffAt: new Date(dropOffAt).toISOString(), expectedAt: new Date(expectedAt).toISOString(), notes };
         const parsed = requestSchema.safeParse(payload);
         if (!parsed.success) {
