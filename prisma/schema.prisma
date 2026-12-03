@@ -30,6 +30,11 @@ enum UserRole {
   STAFF
 }
 
+enum LaundryPhotoType {
+  STUDENT_SUBMISSION
+  STAFF_RETURN
+}
+
 model User {
   id                String             @id @default(cuid())
   name              String
@@ -43,6 +48,7 @@ model User {
   sessions          Session[]
   requests          LaundryRequest[]
   deliveryUpdates   DeliveryUpdate[]
+  photos            LaundryPhoto[]
 }
 
 model Session {
@@ -78,6 +84,7 @@ model LaundryRequest {
   updatedAt    DateTime      @updatedAt
   disputes     Dispute[]
   deliveryUpdates DeliveryUpdate[]
+  photos       LaundryPhoto[]
   user         User          @relation(fields: [userId], references: [id])
 
   @@index([studentId, createdAt])
@@ -96,6 +103,26 @@ model DeliveryUpdate {
 
   @@index([requestId, changedAt])
   @@index([staffId, changedAt])
+}
+
+model LaundryPhoto {
+  id        String         @id @default(cuid())
+  sourceKey String         @unique
+  userId    String
+  studentId String
+  requestId String
+  url       String
+  label     String
+  isDemo    Boolean        @default(true)
+  createdAt DateTime       @default(now())
+  uploadedAt DateTime      @default(now())
+  uploaderRole UserRole
+  photoType LaundryPhotoType
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  request   LaundryRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([studentId, requestId])
 }
 
 model Dispute {

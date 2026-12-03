@@ -1,5 +1,5 @@
 "use client";
-import { ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Clock3, Droplets, FileWarning, LayoutDashboard, LogOut, Menu, Moon, PackageCheck, Plus, Search, Settings, ShieldCheck, Shirt, Sparkles, Sun, Trash2, WashingMachine, X, } from "lucide-react";
+import { ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Camera, Check, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Clock3, Droplets, FileWarning, ImagePlus, LayoutDashboard, LogOut, Menu, Moon, PackageCheck, Plus, Search, Settings, ShieldCheck, Shirt, Sparkles, Sun, Trash2, WashingMachine, X, } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { disputeSchema, loginSchema, requestSchema, registerSchema, } from "@/lib/validation";
@@ -12,10 +12,11 @@ const stageHints = {
     DRYING: "Freshly washed and drying now.", READY: "All set. Pick up at the laundry desk.", DELIVERED: "Handed back to you.",
 };
 async function api(url, init) {
+    const isMultipart = typeof FormData !== "undefined" && init?.body instanceof FormData;
     const response = await fetch(url, {
         ...init,
         headers: {
-            "Content-Type": "application/json",
+            ...(isMultipart ? {} : { "Content-Type": "application/json" }),
             ...init?.headers,
         },
     }); 
@@ -33,6 +34,11 @@ async function api(url, init) {
         throw new Error(data?.error || `Request failed with status ${response.status}.`);
     }
     return data ?? {};
+}
+async function uploadLaundryPhotos(requestId, files, photoType) {
+    const form = new FormData();
+    files.forEach((file) => form.append("photos", file));
+    return api(`/api/requests/${requestId}/photos?type=${photoType}`, { method: "POST", body: form });
 }
 function dateLabel(value, withTime = false) {
     return new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", ...(withTime ? { hour: "numeric", minute: "2-digit" } : {}) }).format(new Date(value));
@@ -277,14 +283,14 @@ export default function LaundryDashboard({ landing: Landing = null }) {
 
     {mobileNav && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMobileNav(false)}/>}
 
-    {modal === "request" && <RequestModal user={user} onClose={() => setModal(null)} onCreated={() => { setModal(null); setTab("laundry"); queryClient.invalidateQueries({ queryKey: ["requests"] }); setNotice("Your request is in. Its batch tag is ready to track."); }}/>} 
+    {modal === "request" && <RequestModalWithPhotos user={user} onClose={() => setModal(null)} onCreated={(_created, photoError) => { setModal(null); setTab("laundry"); queryClient.invalidateQueries({ queryKey: ["requests"] }); setNotice(photoError ? `Your request was created, but ${photoError}` : "Your request is in. Its batch tag is ready to track."); }}/>} 
 
     {modal === "dispute" && <DisputeModal requests={requests} onClose={() => setModal(null)} onCreated={() => { setModal(null); queryClient.invalidateQueries({ queryKey: ["requests"] }); setNotice("Your report is with the laundry team now."); }}/>}
 
-    {detailRequest && <RequestDetailsModal request={detailRequest} onClose={() => setDetailRequest(null)} isStaff={!!isStaff} onSaveDelivery={(expectedDeliveryAt) => updateRequest.mutate({ id: detailRequest.id, expectedDeliveryAt })} onSaveWeight={(recordedWeightKg) => updateRequest.mutate({ id: detailRequest.id, recordedWeightKg })} canDelete={!isStaff} onDelete={(id) => {
+    {detailRequest && <RequestDetailsModal request={detailRequest} onClose={() => setDetailRequest(null)} isStaff={!!isStaff} onSaveDelivery={(expectedDeliveryAt) => updateRequest.mutate({ id: detailRequest.id, expectedDeliveryAt })} onSaveWeight={(recordedWeightKg) => updateRequest.mutate({ id: detailRequest.id, recordedWeightKg })} onPhotosUpdated={(photos) => { setDetailRequest((current) => current ? { ...current, photos } : current); queryClient.invalidateQueries({ queryKey: ["requests"] }); }} canDelete={!isStaff} onDelete={(id) => {
       if (window.confirm("Delete this laundry request? This cannot be undone.")) deleteRequest.mutate(id);
     }} deleteBusy={deleteRequest.isPending}/>} 
-    {detailRequest && <BatchPhotoPanel request={detailRequest}/>} 
+    {detailRequest && <BatchPhotoPanel request={detailRequest} canUploadReturn={!!isStaff} onPhotosUpdated={(photos) => { setDetailRequest((current) => current ? { ...current, photos } : current); queryClient.invalidateQueries({ queryKey: ["requests"] }); }} />} 
 
   </div>;
 }
@@ -527,10 +533,19 @@ function DemoPhotoGallery({ photos = [], batchTag, compact = false }) {
         return null;
     return <section className={`demo-photo-section ${compact ? "demo-photo-section-compact" : ""}`}><div className="demo-photo-heading"><div><div className="panel-kicker">DEMO EVIDENCE · {batchTag}</div><h3>Batch photo record</h3></div><Badge tone="neutral">Demo photos</Badge></div><div className="demo-photo-grid">{photos.map((photo) => <figure className="demo-photo-card" key={photo.id}><div className="demo-photo-frame"><img src={photo.url} alt={photo.label} loading="lazy" referrerPolicy="no-referrer"/><span>DEMO</span></div><figcaption><strong>{photo.label}</strong><small>{photo.studentId} · {batchTag}</small></figcaption></figure>)}</div></section>;
 }
-function BatchPhotoPanel({ request }) {
-    if (!request?.photos?.length)
+function BatchPhotoPanel({ request, canUploadReturn = false, onPhotosUpdated }) {
+    const [files, setFiles] = useState([]);
+    const uploadMutation = useMutation({
+        mutationFn: () => uploadLaundryPhotos(request.id, files, "STAFF_RETURN"),
+        onSuccess: (result) => {
+            onPhotosUpdated?.([...(request.photos || []), ...result.photos]);
+            setFiles([]);
+        },
+    });
+    const canCapture = canUploadReturn && ["READY", "DELIVERED"].includes(request?.status);
+    if (!request?.photos?.length && !canCapture)
         return null;
-    return <aside className="batch-photo-float"><DemoPhotoGallery photos={request.photos} batchTag={request.batchTag}/></aside>;
+    return <aside className="batch-photo-float"><DemoPhotoGallery photos={request.photos} batchTag={request.batchTag}/>{canCapture && <PhotoCapture files={files} setFiles={setFiles} title="Capture return photos" hint="Take photos of the cleaned and folded clothes before handing the batch back." onConfirm={() => uploadMutation.mutate()} busy={uploadMutation.isPending}/>} {uploadMutation.error && <div className="form-error photo-upload-error"><CircleHelp size={14}/>{uploadMutation.error.message}</div>}</aside>;
 }
 function StudentRecords() {
     const [search, setSearch] = useState("");
@@ -647,6 +662,60 @@ function DisputeDesk({ disputes, isStaff, onModal, onUpdate, busy }) {
 
   </div></div><aside className="panel resolution-sidebar"><span className="resolution-art"><span /><span /><span /></span><div className="panel-kicker">A FAIR FOLLOW-THROUGH</div><h2>{isStaff ? "Make the next step clear." : "Something not quite right?"}</h2><p>{isStaff ? "Keep updates attached to the report. Students can follow the investigation without chasing the laundry desk." : "Tell us which item and what happened. The laundry team will investigate and leave updates right here."}</p><div className="resolution-steps"><span><i>01</i>{isStaff ? "Check the batch" : "Choose your batch"}</span><span><i>02</i>{isStaff ? "Investigate & update" : "Describe the issue"}</span><span><i>03</i>{isStaff ? "Record a resolution" : "Follow the resolution"}</span></div>{!isStaff && <button className="button button-secondary full-width" onClick={onModal}><FileWarning size={15}/>Start a missing or damage report</button>}</aside></section>;
 }
+function PhotoCapture({ files, setFiles, title, hint, onConfirm, confirmLabel = "Confirm & upload photos", busy = false }) {
+    const videoRef = useRef(null);
+    const streamRef = useRef(null);
+    const [cameraOpen, setCameraOpen] = useState(false);
+    const [cameraError, setCameraError] = useState("");
+    const previews = useMemo(() => files.map((file) => ({ file, url: URL.createObjectURL(file) })), [files]);
+    useEffect(() => () => previews.forEach(({ url }) => URL.revokeObjectURL(url)), [previews]);
+    useEffect(() => () => streamRef.current?.getTracks().forEach((track) => track.stop()), []);
+    useEffect(() => {
+        if (!cameraOpen || !videoRef.current || !streamRef.current)
+            return;
+        videoRef.current.srcObject = streamRef.current;
+        videoRef.current.play().catch(() => undefined);
+    }, [cameraOpen]);
+    const stopCamera = () => {
+        streamRef.current?.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        setCameraOpen(false);
+    };
+    const openCamera = async () => {
+        setCameraError("");
+        if (!navigator.mediaDevices?.getUserMedia) {
+            setCameraError("Live camera preview is unavailable here. Use the photo chooser instead.");
+            return;
+        }
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+            streamRef.current = stream;
+            setCameraOpen(true);
+        } catch {
+            setCameraError("Camera permission was not granted. You can still choose photos from your device.");
+        }
+    };
+    const capturePhoto = () => {
+        const video = videoRef.current;
+        if (!video || files.length >= 6)
+            return;
+        const canvas = document.createElement("canvas");
+        canvas.width = video.videoWidth || 1280;
+        canvas.height = video.videoHeight || 720;
+        canvas.getContext("2d")?.drawImage(video, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob((blob) => {
+            if (blob)
+                setFiles([...files, new File([blob], `laundry-photo-${Date.now()}.jpg`, { type: "image/jpeg" })]);
+        }, "image/jpeg", 0.88);
+    };
+    const addFiles = (event) => {
+        const selected = Array.from(event.target.files || []).filter((file) => file.type.startsWith("image/"));
+        setFiles([...files, ...selected].slice(0, 6));
+        event.target.value = "";
+    };
+    const removeFile = (index) => setFiles(files.filter((_, fileIndex) => fileIndex !== index));
+    return <fieldset className="photo-capture"><div className="photo-capture-heading"><div><div className="panel-kicker">PHOTO EVIDENCE</div><h3>{title}</h3><p>{hint}</p></div><Badge tone="neutral">{files.length}/6</Badge></div>{cameraOpen && <div className="camera-preview"><video ref={videoRef} playsInline muted/><div><button type="button" className="button button-primary" onClick={capturePhoto} disabled={files.length >= 6}><Camera size={14}/>Capture photo</button><button type="button" className="button button-secondary" onClick={stopCamera}>Close camera</button></div></div>}<div className="photo-capture-actions"><button type="button" className="button button-secondary" onClick={cameraOpen ? stopCamera : openCamera}><Camera size={14}/>{cameraOpen ? "Close camera" : "Open camera"}</button><label className="button button-secondary photo-chooser"><ImagePlus size={14}/>Choose photos<input type="file" accept="image/*" capture="environment" multiple onChange={addFiles}/></label></div>{cameraError && <small className="photo-capture-error">{cameraError}</small>}{previews.length > 0 && <div className="photo-preview-grid">{previews.map(({ file, url }, index) => <div className="photo-preview" key={`${file.name}-${index}`}><img src={url} alt={`Selected laundry photo ${index + 1}`}/><button type="button" className="icon-button" aria-label={`Remove photo ${index + 1}`} onClick={() => removeFile(index)}><X size={14}/></button></div>)}</div>}{files.length > 0 && <div className="photo-capture-confirm"><CheckCircle2 size={14}/><span>{files.length} photo{files.length === 1 ? "" : "s"} ready. Review them before confirming.</span>{onConfirm && <button type="button" className="button button-primary" disabled={busy} onClick={onConfirm}>{busy ? <span className="spinner spinner-light"/> : confirmLabel}</button>}</div>}</fieldset>;
+}
 function RequestDetailsModal({ request, onClose, isStaff = false, onSaveDelivery, onSaveWeight, canDelete = false, onDelete, deleteBusy = false }) {
     const items = itemList(request.items);
     const [deliveryValue, setDeliveryValue] = useState(localDateTimeValue(request.expectedDeliveryAt));
@@ -684,6 +753,42 @@ function RequestModal({ user, onClose, onCreated }) {
         mutation.mutate(parsed.data);
     };
     return <Modal title="Plan a laundry collection" eyebrow="NEW LAUNDRY REQUEST" onClose={onClose}><form className="modal-form" onSubmit={submit}><div className="profile-recap"><span className="avatar">{user.name.charAt(0)}</span><div><strong>{user.name}</strong><span>{user.hostel} · Room {user.room} · {user.studentId}</span></div><span className="verified-chip"><ShieldCheck size={13}/>Verified profile</span></div><fieldset className="form-fieldset"><legend>What’s going in the wash?</legend><p className="field-hint">Add every clothing type to this one collection. Choose a suggestion or type a custom item name, then set its quantity.</p><datalist id="laundry-item-suggestions"><option value="T-shirt"/><option value="Shirt"/><option value="Pants"/><option value="Shorts"/><option value="Jeans"/><option value="Socks"/><option value="Bedsheet"/><option value="Pillowcase"/><option value="Towel"/><option value="Hoodie"/><option value="Jacket"/><option value="Kurta"/></datalist><div className="item-form-list">{items.map((item, index) => <div className="item-form-row" key={index}><label className="field-grow">Item name<input list="laundry-item-suggestions" placeholder="Select or type e.g. T-shirt" value={item.name} onChange={(event) => setItems(items.map((entry, i) => i === index ? { ...entry, name: event.target.value } : entry))} required maxLength={60}/></label><label className="quantity-field">Qty<input aria-label={`Quantity for ${item.name || ("item " + (index + 1))}`} type="number" min="1" max="99" value={item.quantity} onChange={(event) => setItems(items.map((entry, i) => i === index ? { ...entry, quantity: Number(event.target.value) } : entry))} required/></label>{items.length > 1 && <button className="icon-button remove-item" type="button" aria-label={`Remove ${item.name || ("item " + (index + 1))}`} onClick={() => setItems(items.filter((_, i) => i !== index))}><X size={15}/></button>}</div>)}</div><button className="add-item" type="button" onClick={() => setItems([...items, { name: "", quantity: 1 }])}><Plus size={14}/>Add another item</button></fieldset><div className="form-two"><label>Collection window<input type="datetime-local" value={pickupAt} onChange={(event) => setPickupAt(event.target.value)} required/></label><label>Drop-off to laundry<input type="datetime-local" value={dropOffAt} onChange={(event) => setDropOffAt(event.target.value)} required/></label></div><label>Expected completion<input type="datetime-local" value={expectedAt} onChange={(event) => setExpectedAt(event.target.value)} required/><span className="field-hint">We’ll use this as your expected return time.</span></label><label>Care notes <span className="optional-label">Optional</span><textarea placeholder="Delicates, separate darks, stain to check…" rows={2} maxLength={500} value={notes} onChange={(event) => setNotes(event.target.value)}/></label><div className="form-info"><PackageCheck size={15}/>A unique batch tag will be added as soon as you submit.</div>{error && <div className="form-error"><CircleHelp size={15}/>{error}</div>}<div className="modal-actions"><button type="button" className="button button-secondary" onClick={onClose}>Cancel</button><button className="button button-primary" disabled={mutation.isPending}>{mutation.isPending ? <span className="spinner spinner-light"/> : <>Create laundry request <ArrowRight size={15}/></>}</button></div></form></Modal>;
+}
+function RequestModalWithPhotos({ user, onClose, onCreated }) {
+    const [items, setItems] = useState([{ name: "", quantity: 1 }]);
+    const [pickupAt, setPickupAt] = useState(displayDateTimeOffset(2));
+    const [dropOffAt, setDropOffAt] = useState(displayDateTimeOffset(4));
+    const [expectedAt, setExpectedAt] = useState(displayDateTimeOffset(30));
+    const [notes, setNotes] = useState("");
+    const [photoFiles, setPhotoFiles] = useState([]);
+    const [error, setError] = useState("");
+    const mutation = useMutation({
+        mutationFn: (body) => api("/api/requests", { method: "POST", body: JSON.stringify(body) }),
+        onSuccess: async (created) => {
+            let photoError = "";
+            if (photoFiles.length) {
+                try {
+                    await uploadLaundryPhotos(created.id, photoFiles, "STUDENT_SUBMISSION");
+                } catch (uploadError) {
+                    photoError = uploadError.message;
+                }
+            }
+            onCreated(created, photoError);
+        },
+        onError: (requestError) => setError(requestError.message),
+    });
+    const submit = (event) => {
+        event.preventDefault();
+        setError("");
+        const payload = { items, pickupAt: new Date(pickupAt).toISOString(), dropOffAt: new Date(dropOffAt).toISOString(), expectedAt: new Date(expectedAt).toISOString(), notes };
+        const parsed = requestSchema.safeParse(payload);
+        if (!parsed.success) {
+            setError(parsed.error.issues[0]?.message ?? "Review the collection details.");
+            return;
+        }
+        mutation.mutate(parsed.data);
+    };
+    return <Modal title="Plan a laundry collection" eyebrow="NEW LAUNDRY REQUEST" onClose={onClose}><form className="modal-form" onSubmit={submit}><div className="profile-recap"><span className="avatar">{user.name.charAt(0)}</span><div><strong>{user.name}</strong><span>{user.hostel} · Room {user.room} · {user.studentId}</span></div><span className="verified-chip"><ShieldCheck size={13}/>Verified profile</span></div><fieldset className="form-fieldset"><legend>What’s going in the wash?</legend><p className="field-hint">Add every clothing type to this one collection. Choose a suggestion or type a custom item name, then set its quantity.</p><datalist id="laundry-item-suggestions-with-photos"><option value="T-shirt"/><option value="Shirt"/><option value="Pants"/><option value="Shorts"/><option value="Jeans"/><option value="Socks"/><option value="Bedsheet"/><option value="Pillowcase"/><option value="Towel"/><option value="Hoodie"/><option value="Jacket"/><option value="Kurta"/></datalist><div className="item-form-list">{items.map((item, index) => <div className="item-form-row" key={index}><label className="field-grow">Item name<input list="laundry-item-suggestions-with-photos" placeholder="Select or type e.g. T-shirt" value={item.name} onChange={(event) => setItems(items.map((entry, itemIndex) => itemIndex === index ? { ...entry, name: event.target.value } : entry))} required maxLength={60}/></label><label className="quantity-field">Qty<input aria-label={`Quantity for ${item.name || `item ${index + 1}`}`} type="number" min="1" max="99" value={item.quantity} onChange={(event) => setItems(items.map((entry, itemIndex) => itemIndex === index ? { ...entry, quantity: Number(event.target.value) } : entry))} required/></label>{items.length > 1 && <button className="icon-button remove-item" type="button" aria-label={`Remove ${item.name || `item ${index + 1}`}`} onClick={() => setItems(items.filter((_, itemIndex) => itemIndex !== index))}><X size={15}/></button>}</div>)}</div><button className="add-item" type="button" onClick={() => setItems([...items, { name: "", quantity: 1 }])}><Plus size={14}/>Add another item</button></fieldset><div className="form-two"><label>Collection window<input type="datetime-local" value={pickupAt} onChange={(event) => setPickupAt(event.target.value)} required/></label><label>Drop-off to laundry<input type="datetime-local" value={dropOffAt} onChange={(event) => setDropOffAt(event.target.value)} required/></label></div><label>Expected completion<input type="datetime-local" value={expectedAt} onChange={(event) => setExpectedAt(event.target.value)} required/><span className="field-hint">We’ll use this as your expected return time.</span></label><label>Care notes <span className="optional-label">Optional</span><textarea placeholder="Delicates, separate darks, stain to check…" rows={2} maxLength={500} value={notes} onChange={(event) => setNotes(event.target.value)}/></label><PhotoCapture files={photoFiles} setFiles={setPhotoFiles} title="Capture intake photos" hint="Add photos of the clothes you are sending. They will be linked to this batch for staff to verify."/><div className="form-info"><PackageCheck size={15}/>A unique batch tag will be added as soon as you submit.</div>{error && <div className="form-error"><CircleHelp size={15}/>{error}</div>}<div className="modal-actions"><button type="button" className="button button-secondary" onClick={onClose}>Cancel</button><button className="button button-primary" disabled={mutation.isPending}>{mutation.isPending ? <span className="spinner spinner-light"/> : <>Create laundry request <ArrowRight size={15}/></>}</button></div></form></Modal>;
 }
 function DisputeModal({ requests, onClose, onCreated }) {
     const eligible = requests.filter((request) => request.status === "DELIVERED" || request.status === "READY");
