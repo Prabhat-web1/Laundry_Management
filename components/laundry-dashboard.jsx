@@ -1,7 +1,7 @@
 "use client";
-import { ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Clock3, Droplets, FileWarning, LayoutDashboard, LogOut, Menu, Moon, PackageCheck, Plus, Search, ShieldCheck, Shirt, Sparkles, Sun, WashingMachine, X, } from "lucide-react";
+import { ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Clock3, Droplets, FileWarning, LayoutDashboard, LogOut, Menu, Moon, PackageCheck, Plus, Search, Settings, ShieldCheck, Shirt, Sparkles, Sun, Trash2, WashingMachine, X, } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { disputeSchema, loginSchema, requestSchema, registerSchema, } from "@/lib/validation";
 const stages = ["REQUESTED", "COLLECTED", "WASHING", "DRYING", "READY", "DELIVERED"];
 const stageLabels = {
@@ -72,6 +72,10 @@ export default function LaundryDashboard({ landing: Landing = null }) {
     const [mobileNav, setMobileNav] = useState(false);
     const [showLanding, setShowLanding] = useState(true);
     const [theme, setTheme] = useState("day");
+    const [notificationOpen, setNotificationOpen] = useState(false);
+    const [notifications, setNotifications] = useState([]);
+    const requestStateRef = useRef(new Map());
+    const notificationsReadyRef = useRef(false);
     useEffect(() => {
         const savedTheme = window.localStorage.getItem("washday-landing-theme");
         if (savedTheme === "night" || savedTheme === "day")
@@ -102,18 +106,50 @@ export default function LaundryDashboard({ landing: Landing = null }) {
         if (window.location.hash === "#login")
             window.history.back();
     };
-    const requestsQuery = useQuery({ queryKey: ["requests", user?.id], queryFn: () => api("/api/requests"), enabled: !!user });
+    const requestsQuery = useQuery({ queryKey: ["requests", user?.id], queryFn: () => api("/api/requests"), enabled: !!user, refetchInterval: user ? 5000 : false, refetchIntervalInBackground: true });
     const requests = requestsQuery.data ?? [];
+    useEffect(() => {
+        if (!user) {
+            requestStateRef.current = new Map();
+            notificationsReadyRef.current = false;
+            return;
+        }
+        const previous = requestStateRef.current;
+        const next = new Map();
+        const freshNotifications = [];
+        requests.forEach((request) => {
+            const state = { status: request.status, updatedAt: request.updatedAt, createdAt: request.createdAt };
+            const prior = previous.get(request.id);
+            if (notificationsReadyRef.current && !prior) {
+                freshNotifications.push({ id: `created-${request.id}-${request.createdAt}`, title: "Laundry request placed", body: `${request.batchTag} is now in your laundry queue.`, createdAt: request.createdAt });
+            } else if (notificationsReadyRef.current && prior && prior.status !== request.status) {
+                freshNotifications.push({ id: `status-${request.id}-${request.updatedAt}`, title: `${request.batchTag} updated`, body: `Your batch is now ${stageLabels[request.status]}.`, createdAt: request.updatedAt });
+            }
+            next.set(request.id, state);
+        });
+        requestStateRef.current = next;
+        if (freshNotifications.length) setNotifications((current) => [...freshNotifications.reverse(), ...current].slice(0, 20));
+        notificationsReadyRef.current = true;
+    }, [requests, user]);
     const disputes = useMemo(() => requests.flatMap((request) => request.disputes.map((dispute) => ({ ...dispute, request }))), [requests]);
     const isStaff = user?.role === "STAFF";
     const loginMutation = useMutation({
         mutationFn: (details) => api("/api/auth/login", { method: "POST", body: JSON.stringify(details) }),
         onSuccess: async () => { await queryClient.invalidateQueries({ queryKey: ["session"] }); setNotice("Welcome back. You’re signed in."); },
     });
-    const logout = async () => { await api("/api/auth/logout", { method: "POST" }); queryClient.removeQueries({ queryKey: ["requests"] }); setMobileNav(false); await session.refetch(); setTab("overview"); };
+    const logout = async () => { await api("/api/auth/logout", { method: "POST" }); queryClient.removeQueries({ queryKey: ["requests"] }); setNotifications([]); setNotificationOpen(false); setMobileNav(false); await session.refetch(); setTab("overview"); };
     const updateRequest = useMutation({
         mutationFn: ({ id, status }) => api(`/api/requests/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
         onSuccess: () => queryClient.invalidateQueries({ queryKey: ["requests"] }),
+    });
+    const deleteRequest = useMutation({
+        mutationFn: (id) => api(`/api/requests/${id}`, { method: "DELETE" }),
+        onSuccess: () => {
+            setDetailRequest(null);
+            queryClient.invalidateQueries({ queryKey: ["requests"] });
+            setNotice("Your laundry request was deleted.");
+        },
+        onError: (error) => setNotice(error.message),
     });
     const updateDispute = useMutation({
         mutationFn: ({ id, status, resolution }) => api(`/api/disputes/${id}`, { method: "PATCH", body: JSON.stringify({ status, resolution }) }),
@@ -129,7 +165,19 @@ export default function LaundryDashboard({ landing: Landing = null }) {
         help: "Reports & resolutions",
         operations: "Laundry operations",
         disputes: "Dispute desk",
+        notifications: "Notifications",
+        profile: "Profile settings",
     };
+    const unreadNotifications = notifications.filter((notification) => !notification.read).length;
+    useEffect(() => {
+        const button = document.querySelector(".notification-button");
+        if (!button) return undefined;
+        const toggle = () => setNotificationOpen((open) => !open);
+        button.addEventListener("click", toggle);
+        button.setAttribute("aria-haspopup", "dialog");
+        button.setAttribute("aria-expanded", String(notificationOpen));
+        return () => button.removeEventListener("click", toggle);
+    }, [notificationOpen, user]);
     const currentDate = new Intl.DateTimeFormat("en-IN", { weekday: "long", month: "long", day: "2-digit", timeZone: "Asia/Kolkata" }).format(new Date()).toUpperCase();
     if (session.isLoading)
         return <div className="boot-screen"><div className="brand-mark"><Droplets size={21}/></div><span>Getting your laundry desk ready…</span></div>;
@@ -140,8 +188,8 @@ export default function LaundryDashboard({ landing: Landing = null }) {
             ? <Landing theme={theme} onThemeToggle={() => setTheme((currentTheme) => currentTheme === "night" ? "day" : "night")} onGetStarted={openLogin} onLogin={openLogin} />
             : <LoginScreen onBack={returnToLanding} onSuccess={() => queryClient.invalidateQueries({ queryKey: ["session"] })}/>;
     const navItems = isStaff
-        ? [{ id: "overview", label: "Overview", icon: LayoutDashboard }, { id: "operations", label: "Laundry operations", icon: WashingMachine }, { id: "disputes", label: "Dispute desk", icon: FileWarning, count: openDisputes }]
-        : [{ id: "overview", label: "Overview", icon: LayoutDashboard }, { id: "laundry", label: "My laundry", icon: Shirt }, { id: "help", label: "Reports & help", icon: CircleHelp, count: openDisputes }];
+        ? [{ id: "overview", label: "Overview", icon: LayoutDashboard }, { id: "operations", label: "Laundry operations", icon: WashingMachine }, { id: "disputes", label: "Dispute desk", icon: FileWarning, count: openDisputes }, { id: "notifications", label: "Notifications", icon: Bell, count: unreadNotifications }, { id: "profile", label: "Profile settings", icon: Settings }]
+        : [{ id: "overview", label: "Overview", icon: LayoutDashboard }, { id: "laundry", label: "My laundry", icon: Shirt }, { id: "help", label: "Reports & help", icon: CircleHelp, count: openDisputes }, { id: "notifications", label: "Notifications", icon: Bell, count: unreadNotifications }, { id: "profile", label: "Profile settings", icon: Settings }];
     return <div className={`app-shell ${theme === "night" ? "app-theme-night" : ""}`}>
 
     <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}>
@@ -170,6 +218,8 @@ export default function LaundryDashboard({ landing: Landing = null }) {
 
       <div className="page-content">
 
+        {notificationOpen && <NotificationPopover notifications={notifications} onMarkAllRead={() => setNotifications((current) => current.map((notification) => ({ ...notification, read: true })))} onClose={() => setNotificationOpen(false)}/>} 
+
         <div className="page-heading"><div><div className="eyebrow">{isStaff ? "LAUNDRY DESK · MAPLE HOUSE" : `GOOD MORNING, ${user.name.split(" ")[0].toUpperCase()}`}</div><h1>{titleMap[tab]}</h1><p>{isStaff ? "A clear view of every bag moving through the laundry room." : "A fresh start, and a clearer view of laundry day."}</p></div>
 
           {!isStaff && <button className="button button-primary create-button" onClick={() => setModal("request")}><Plus size={17}/>New laundry request</button>}
@@ -178,7 +228,7 @@ export default function LaundryDashboard({ landing: Landing = null }) {
 
         </div>
 
-        {requestsQuery.isLoading ? <div className="content-loading"><span className="spinner"/>Loading laundry records…</div> : requestsQuery.error ? <div className="inline-error"><CircleHelp size={17}/>{requestsQuery.error.message}<button onClick={() => requestsQuery.refetch()}>Retry</button></div> : <>
+        {requestsQuery.isLoading && !["profile", "notifications"].includes(tab) ? <div className="content-loading"><span className="spinner"/>Loading laundry records…</div> : requestsQuery.error && !["profile", "notifications"].includes(tab) ? <div className="inline-error"><CircleHelp size={17}/>{requestsQuery.error.message}<button onClick={() => requestsQuery.refetch()}>Retry</button></div> : <>
 
           {tab === "overview" && <Overview user={user} requests={requests} disputes={disputes} activeRequests={activeRequests} readyCount={readyCount} openDisputes={openDisputes} latestRequest={latestRequest} isStaff={!!isStaff} onTab={setTab} onModal={setModal} onAdvance={(request) => {
                     const index = stages.indexOf(request.status);
@@ -194,6 +244,10 @@ export default function LaundryDashboard({ landing: Landing = null }) {
 
           {(tab === "help" || tab === "disputes") && <DisputeDesk disputes={disputes} isStaff={!!isStaff} onModal={() => setModal("dispute")} onUpdate={(id, status, resolution) => updateDispute.mutate({ id, status, resolution })} busy={updateDispute.isPending}/>}
 
+          {tab === "notifications" && <NotificationsPage notifications={notifications} onMarkAllRead={() => setNotifications((current) => current.map((notification) => ({ ...notification, read: true })))} />}
+
+          {tab === "profile" && <ProfileSettings user={user} isStaff={!!isStaff} />}
+
           <footer className="page-footer"><span>Made for Maple House</span><span><span className="footer-dot"/>Your laundry stays in view.</span></footer>
 
         </>}
@@ -204,11 +258,13 @@ export default function LaundryDashboard({ landing: Landing = null }) {
 
     {mobileNav && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMobileNav(false)}/>}
 
-    {modal === "request" && <RequestModal user={user} onClose={() => setModal(null)} onCreated={() => { setModal(null); setTab("laundry"); queryClient.invalidateQueries({ queryKey: ["requests"] }); setNotice("Your request is in. Its batch tag is ready to track."); }}/>}
+    {modal === "request" && <RequestModal user={user} onClose={() => setModal(null)} onCreated={() => { setModal(null); setTab("laundry"); queryClient.invalidateQueries({ queryKey: ["requests"] }); setNotice("Your request is in. Its batch tag is ready to track."); }}/>} 
 
     {modal === "dispute" && <DisputeModal requests={requests} onClose={() => setModal(null)} onCreated={() => { setModal(null); queryClient.invalidateQueries({ queryKey: ["requests"] }); setNotice("Your report is with the laundry team now."); }}/>}
 
-    {detailRequest && <RequestDetailsModal request={detailRequest} onClose={() => setDetailRequest(null)}/>}
+    {detailRequest && <RequestDetailsModal request={detailRequest} onClose={() => setDetailRequest(null)} canDelete={!isStaff} onDelete={(id) => {
+      if (window.confirm("Delete this laundry request? This cannot be undone.")) deleteRequest.mutate(id);
+    }} deleteBusy={deleteRequest.isPending}/>} 
 
   </div>;
 }
@@ -283,7 +339,7 @@ function LoginScreen({ onSuccess, onBack }) {
         loginMutation.reset();
         registerMutation.reset();
     };
-    return (<main className="login-screen">
+    return (<main className={`login-screen ${role === "STAFF" ? "login-screen-staff" : "login-screen-student"}`}>
 
       {onBack && <button type="button" className="login-back-button" onClick={onBack}><ArrowLeft size={16}/>Back to landing</button>}
 
@@ -319,24 +375,24 @@ function LoginScreen({ onSuccess, onBack }) {
           <span className="art-caption">A softer kind of laundry day</span>
         </div>
         <div className="login-copy">
-          <div className="eyebrow">HOSTEL LAUNDRY, WITHOUT THE GUESSWORK</div>
+          <div className="eyebrow">WASH SMART · WAIT LESS</div>
 
           <h1>
 
             {role === "STAFF"
             ? "Welcome back, laundry team."
             : mode === "login"
-                ? "Good laundry days start right here."
-                : "Create your Washday account."}
+                ? "A smoother laundry day starts here."
+                : "Ready when your laundry is."}
 
           </h1>
 
           <p>
             {role === "STAFF"
-            ? "Sign in with your staff account to manage laundry operations."
+            ? "Sign in to manage the queue, update batch stages, and close the loop."
             : mode === "login"
-                ? "Sign in using the email and password you registered with."
-                : "Register with your details to start managing your laundry."}
+                ? "Sign in to request a collection, follow your batch, and know when it’s ready."
+                : "Create your student account and keep every laundry handover in one place."}
           </p>
 
         </div>
@@ -443,6 +499,28 @@ function LoginScreen({ onSuccess, onBack }) {
 
     </main>);
 }
+function NotificationList({ notifications, onMarkAllRead, compact = false }) {
+    return <div className={`notification-list ${compact ? "notification-list-compact" : ""}`}>{notifications.length ? notifications.map((notification) => <article className={`notification-item ${notification.read ? "notification-read" : ""}`} key={notification.id}><span className="notification-item-icon"><Bell size={15}/></span><div><strong>{notification.title}</strong><p>{notification.body}</p><small>{dateLabel(notification.createdAt, true)}</small></div></article>) : <div className="notification-empty"><Bell size={20}/><strong>All caught up</strong><span>Request and stage updates will appear here.</span></div>}{notifications.length > 0 && <button type="button" className="text-button notification-mark-read" onClick={onMarkAllRead}>Mark all as read <Check size={13}/></button>}</div>;
+}
+function NotificationPopover({ notifications, onMarkAllRead, onClose }) {
+    return <aside className="notification-popover" role="dialog" aria-label="Notifications"><div className="notification-popover-head"><div><div className="panel-kicker">LIVE UPDATES</div><h2>Notifications</h2></div><button type="button" className="icon-button" onClick={onClose} aria-label="Close notifications"><X size={16}/></button></div><NotificationList notifications={notifications.slice(0, 6)} onMarkAllRead={onMarkAllRead} compact /></aside>;
+}
+function NotificationsPage({ notifications, onMarkAllRead }) {
+    return <section className="notifications-page"><div className="panel notifications-intro"><span className="notifications-intro-icon"><Bell size={22}/></span><div><div className="panel-kicker">KEEP YOUR PLACE</div><h2>Updates that follow your laundry</h2><p>See when a request is placed and when the laundry team moves it to a new stage.</p></div><button type="button" className="button button-secondary" onClick={onMarkAllRead}>Mark all as read</button></div><div className="panel notifications-panel"><div className="panel-header"><div><div className="panel-kicker">YOUR ACTIVITY</div><h2>Recent notifications</h2></div><Badge tone="green">Live</Badge></div><NotificationList notifications={notifications} onMarkAllRead={onMarkAllRead}/></div></section>;
+}
+function ProfileSettings({ user, isStaff }) {
+    const details = [
+        ["Full name", user.name],
+        ["Email address", user.email],
+        ["Phone number", user.phone || "Not added"],
+        ["Hostel", user.hostel || "Not added"],
+        ["Room", user.room || "Not added"],
+        ["Student ID", user.studentId || "Staff account"],
+        ["Account role", user.role === "STAFF" ? "Laundry staff" : "Student"],
+        ["Account ID", user.id],
+    ];
+    return <section className="profile-settings"><div className="profile-hero-card"><div className="profile-large-avatar">{user.name.split(" ").map((part) => part[0]).slice(0, 2).join("")}</div><div><div className="panel-kicker">ACCOUNT PROFILE</div><h2>{user.name}</h2><p>{isStaff ? "Laundry staff workspace" : "Student laundry workspace"}</p></div><Badge tone="green">{user.role === "STAFF" ? "Staff" : "Student"}</Badge></div><div className="profile-details-grid">{details.map(([label, value]) => <div className="profile-detail-card" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div><div className="panel profile-security"><div className="profile-security-icon"><ShieldCheck size={19}/></div><div><strong>Account access</strong><p>Your role and permissions are managed securely by Washday. Contact the laundry desk if any profile detail needs correcting.</p></div><Settings size={18}/></div></section>;
+}
 function Overview({ user, requests, disputes, activeRequests, readyCount, openDisputes, latestRequest, isStaff, onTab, onModal, onAdvance, busy }) {
     const inProgress = requests.filter((request) => !["DELIVERED", "READY"].includes(request.status)).length;
     const metrics = isStaff ? [
@@ -518,9 +596,9 @@ function DisputeDesk({ disputes, isStaff, onModal, onUpdate, busy }) {
 
   </div></div><aside className="panel resolution-sidebar"><span className="resolution-art"><span /><span /><span /></span><div className="panel-kicker">A FAIR FOLLOW-THROUGH</div><h2>{isStaff ? "Make the next step clear." : "Something not quite right?"}</h2><p>{isStaff ? "Keep updates attached to the report. Students can follow the investigation without chasing the laundry desk." : "Tell us which item and what happened. The laundry team will investigate and leave updates right here."}</p><div className="resolution-steps"><span><i>01</i>{isStaff ? "Check the batch" : "Choose your batch"}</span><span><i>02</i>{isStaff ? "Investigate & update" : "Describe the issue"}</span><span><i>03</i>{isStaff ? "Record a resolution" : "Follow the resolution"}</span></div>{!isStaff && <button className="button button-secondary full-width" onClick={onModal}><FileWarning size={15}/>Start a missing or damage report</button>}</aside></section>;
 }
-function RequestDetailsModal({ request, onClose }) {
+function RequestDetailsModal({ request, onClose, canDelete = false, onDelete, deleteBusy = false }) {
     const items = itemList(request.items);
-    return <Modal title={request.batchTag} eyebrow="BATCH DETAILS · TRACKING" onClose={onClose}><div className="details-content"><div className="details-status"><div><Badge tone={statusTone(request.status)}>{stageLabels[request.status]}</Badge><p>{stageHints[request.status]}</p></div><div className="details-tag"><PackageCheck size={19}/><span>Tagged batch</span></div></div><LaundryTimeline status={request.status} expectedAt={request.expectedAt}/><div className="details-section"><div className="panel-kicker">ITEMS IN THIS BATCH · {quantityLabel(request)} TOTAL</div>{items.map((item, index) => <div className="detail-item" key={`${item.name}-${index}`}><span className="detail-item-icon"><Shirt size={15}/></span><strong>{item.name}</strong><span>× {item.quantity}</span></div>)}</div><div className="details-grid"><div><span>Collection window</span><strong>{dateLabel(request.pickupAt, true)}</strong></div><div><span>Drop-off at laundry</span><strong>{dateLabel(request.dropOffAt, true)}</strong></div><div><span>Expected completion</span><strong>{dateLabel(request.expectedAt, true)}</strong></div><div><span>Return location</span><strong>{request.hostel} · Room {request.room}</strong></div></div>{request.notes && <div className="details-notes"><strong>Care notes</strong><p>{request.notes}</p></div>}<div className="details-created">Request opened {dateLabel(request.createdAt, true)} <span>·</span> tag stays with your laundry through handover</div><div className="modal-actions"><button className="button button-primary" onClick={onClose}>Done</button></div></div></Modal>;
+    return <Modal title={request.batchTag} eyebrow="BATCH DETAILS · TRACKING" onClose={onClose}><div className="details-content"><div className="details-status"><div><Badge tone={statusTone(request.status)}>{stageLabels[request.status]}</Badge><p>{stageHints[request.status]}</p></div><div className="details-tag"><PackageCheck size={19}/><span>Tagged batch</span></div></div><LaundryTimeline status={request.status} expectedAt={request.expectedAt}/><div className="details-section"><div className="panel-kicker">ITEMS IN THIS BATCH · {quantityLabel(request)} TOTAL</div>{items.map((item, index) => <div className="detail-item" key={`${item.name}-${index}`}><span className="detail-item-icon"><Shirt size={15}/></span><strong>{item.name}</strong><span>× {item.quantity}</span></div>)}</div><div className="details-grid"><div><span>Collection window</span><strong>{dateLabel(request.pickupAt, true)}</strong></div><div><span>Drop-off at laundry</span><strong>{dateLabel(request.dropOffAt, true)}</strong></div><div><span>Expected completion</span><strong>{dateLabel(request.expectedAt, true)}</strong></div><div><span>Return location</span><strong>{request.hostel} · Room {request.room}</strong></div></div>{request.notes && <div className="details-notes"><strong>Care notes</strong><p>{request.notes}</p></div>}<div className="details-created">Request opened {dateLabel(request.createdAt, true)} <span>·</span> tag stays with your laundry through handover</div><div className="modal-actions">{canDelete && request.status === "REQUESTED" && <button type="button" className="button button-danger" disabled={deleteBusy} onClick={() => onDelete?.(request.id)}><Trash2 size={14}/>{deleteBusy ? "Deleting…" : "Delete request"}</button>}<button className="button button-primary" onClick={onClose}>Done</button></div></div></Modal>;
 }
 function RequestModal({ user, onClose, onCreated }) {
     const [items, setItems] = useState([{ name: "", quantity: 1 }]);
