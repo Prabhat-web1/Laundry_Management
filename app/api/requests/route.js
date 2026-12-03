@@ -16,6 +16,7 @@ export async function GET(request) {
                 where: user.role === "STAFF" ? undefined : { userId: user.id },
                 include: {
                     disputes: { orderBy: { createdAt: "desc" } },
+                    photos: { orderBy: { createdAt: "asc" } },
                     ...(user.role === "STAFF" ? {
                         deliveryUpdates: {
                             orderBy: { changedAt: "desc" },

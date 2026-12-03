@@ -8,6 +8,7 @@ const DELIVERY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 const requestInclude = {
   disputes: { orderBy: { createdAt: "desc" } },
+  photos: { orderBy: { createdAt: "asc" } },
   deliveryUpdates: {
     orderBy: { changedAt: "desc" },
     include: { staff: { select: { id: true, name: true, email: true } } },

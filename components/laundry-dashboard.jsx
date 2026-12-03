@@ -284,6 +284,7 @@ export default function LaundryDashboard({ landing: Landing = null }) {
     {detailRequest && <RequestDetailsModal request={detailRequest} onClose={() => setDetailRequest(null)} isStaff={!!isStaff} onSaveDelivery={(expectedDeliveryAt) => updateRequest.mutate({ id: detailRequest.id, expectedDeliveryAt })} onSaveWeight={(recordedWeightKg) => updateRequest.mutate({ id: detailRequest.id, recordedWeightKg })} canDelete={!isStaff} onDelete={(id) => {
       if (window.confirm("Delete this laundry request? This cannot be undone.")) deleteRequest.mutate(id);
     }} deleteBusy={deleteRequest.isPending}/>} 
+    {detailRequest && <BatchPhotoPanel request={detailRequest}/>} 
 
   </div>;
 }
@@ -521,6 +522,16 @@ function LoginScreen({ onSuccess, onBack }) {
 function NotificationList({ notifications, onMarkAllRead, compact = false }) {
     return <div className={`notification-list ${compact ? "notification-list-compact" : ""}`}>{notifications.length ? notifications.map((notification) => <article className={`notification-item ${notification.read ? "notification-read" : ""}`} key={notification.id}><span className="notification-item-icon"><Bell size={15}/></span><div><strong>{notification.title}</strong><p>{notification.body}</p><small>{dateLabel(notification.createdAt, true)}</small></div></article>) : <div className="notification-empty"><Bell size={20}/><strong>All caught up</strong><span>Request and stage updates will appear here.</span></div>}{notifications.length > 0 && <button type="button" className="text-button notification-mark-read" onClick={onMarkAllRead}>Mark all as read <Check size={13}/></button>}</div>;
 }
+function DemoPhotoGallery({ photos = [], batchTag, compact = false }) {
+    if (!photos.length)
+        return null;
+    return <section className={`demo-photo-section ${compact ? "demo-photo-section-compact" : ""}`}><div className="demo-photo-heading"><div><div className="panel-kicker">DEMO EVIDENCE · {batchTag}</div><h3>Batch photo record</h3></div><Badge tone="neutral">Demo photos</Badge></div><div className="demo-photo-grid">{photos.map((photo) => <figure className="demo-photo-card" key={photo.id}><div className="demo-photo-frame"><img src={photo.url} alt={photo.label} loading="lazy" referrerPolicy="no-referrer"/><span>DEMO</span></div><figcaption><strong>{photo.label}</strong><small>{photo.studentId} · {batchTag}</small></figcaption></figure>)}</div></section>;
+}
+function BatchPhotoPanel({ request }) {
+    if (!request?.photos?.length)
+        return null;
+    return <aside className="batch-photo-float"><DemoPhotoGallery photos={request.photos} batchTag={request.batchTag}/></aside>;
+}
 function StudentRecords() {
     const [search, setSearch] = useState("");
     const [studentId, setStudentId] = useState("");
@@ -581,7 +592,7 @@ function Overview({ user, requests, disputes, activeRequests, readyCount, openDi
 
       <div className="panel current-panel"><div className="panel-header"><div><div className="panel-kicker">{isStaff ? "NEXT UP IN THE QUEUE" : "YOUR LATEST BAG"}</div><h2>{latestRequest ? `${latestRequest.batchTag} is ${latestRequest.status === "READY" ? "ready" : latestRequest.status === "DELIVERED" ? "back with you" : "on the move"}` : "Your laundry journey starts here"}</h2></div>{latestRequest && <Badge tone={statusTone(latestRequest.status)}>{stageLabels[latestRequest.status]}</Badge>}</div>
 
-        {latestRequest ? <><div className="request-summary"><div className="laundry-glyph"><Shirt size={22}/></div><div className="request-summary-copy"><strong>{latestRequest.studentName} <span>· {latestRequest.room}</span></strong><span>{latestRequest.batchTag} <i /> {quantityLabel(latestRequest)} items <i /> {latestRequest.hostel}</span></div><button className="icon-button arrow-link" aria-label="View laundry details" onClick={() => onTab(isStaff ? "operations" : "laundry")}><ArrowRight size={18}/></button></div><LaundryTimeline status={latestRequest.status} expectedAt={latestRequest.expectedDeliveryAt || latestRequest.expectedAt}/>{isStaff && <button className="button button-secondary full-width" disabled={busy || latestRequest.status === "DELIVERED"} onClick={() => onAdvance(latestRequest)}>{latestRequest.status === "DELIVERED" ? "Completed" : `Move to ${stageLabels[stages[stages.indexOf(latestRequest.status) + 1]]}`}<ArrowRight size={15}/></button>}</> : <div className="empty-card"><span className="empty-illustration"><Shirt size={25}/></span><strong>No bags in the wash yet</strong><span>Book a collection and keep track from the first pickup.</span>{!isStaff && <button className="text-button" onClick={() => onModal("request")}>Schedule a collection <ArrowRight size={14}/></button>}</div>}
+        {latestRequest ? <><div className="request-summary"><div className="laundry-glyph"><Shirt size={22}/></div><div className="request-summary-copy"><strong>{latestRequest.studentName} <span>· {latestRequest.room}</span></strong><span>{latestRequest.batchTag} <i /> {quantityLabel(latestRequest)} items <i /> {latestRequest.hostel}</span></div><button className="icon-button arrow-link" aria-label="View laundry details" onClick={() => onTab(isStaff ? "operations" : "laundry")}><ArrowRight size={18}/></button></div><LaundryTimeline status={latestRequest.status} expectedAt={latestRequest.expectedDeliveryAt || latestRequest.expectedAt}/><DemoPhotoGallery photos={latestRequest.photos} batchTag={latestRequest.batchTag} compact/>{isStaff && <button className="button button-secondary full-width" disabled={busy || latestRequest.status === "DELIVERED"} onClick={() => onAdvance(latestRequest)}>{latestRequest.status === "DELIVERED" ? "Completed" : `Move to ${stageLabels[stages[stages.indexOf(latestRequest.status) + 1]]}`}<ArrowRight size={15}/></button>}</> : <div className="empty-card"><span className="empty-illustration"><Shirt size={25}/></span><strong>No bags in the wash yet</strong><span>Book a collection and keep track from the first pickup.</span>{!isStaff && <button className="text-button" onClick={() => onModal("request")}>Schedule a collection <ArrowRight size={14}/></button>}</div>}
 
       </div>
       <div className="panel side-panel"><div className="panel-header"><div><div className="panel-kicker">{isStaff ? "TODAY AT THE DESK" : "THE LITTLE DETAILS"}</div><h2>{isStaff ? "Laundry desk" : "Pickup & drop-off"}</h2></div><span className="panel-soft-icon"><Clock3 size={18}/></span></div>

@@ -50,6 +50,7 @@ export async function GET(request, { params }) {
       where: requestWhere,
       include: {
         disputes: { orderBy: { createdAt: "desc" } },
+        photos: { orderBy: { createdAt: "asc" } },
         deliveryUpdates: deliveryHistoryInclude,
       },
       orderBy: { createdAt: "desc" },
