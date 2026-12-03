@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { requestSchema } from "@/lib/validation";
-import { currentWeekBounds, weeklyLimitError, MAX_REQUESTS_PER_WEEK } from "@/lib/request-limits";
 import { isDatabaseSchemaError, isDatabaseUnavailable } from "@/lib/prisma-errors";
 
 export const dynamic = "force-dynamic";
@@ -15,7 +14,15 @@ export async function GET(request) {
                 return NextResponse.json({ error: "Sign in to see laundry requests." }, { status: 401 });
             const requests = await prisma.laundryRequest.findMany({
                 where: user.role === "STAFF" ? undefined : { userId: user.id },
-                include: { disputes: { orderBy: { createdAt: "desc" } } },
+                include: {
+                    disputes: { orderBy: { createdAt: "desc" } },
+                    ...(user.role === "STAFF" ? {
+                        deliveryUpdates: {
+                            orderBy: { changedAt: "desc" },
+                            include: { staff: { select: { id: true, name: true, email: true } } },
+                        },
+                    } : {}),
+                },
                 orderBy: { createdAt: "desc" },
             });
             
@@ -32,57 +39,6 @@ export async function GET(request) {
             return NextResponse.json({ error: "Could not load laundry requests." }, { status: 500 });
         }
     }
-async function createRequestWithWeeklyLimit({ user, data, now }) {
-    const hostelCode = String(user.hostel ?? "WL").replace(/[^a-z]/gi, "").slice(0, 2).toUpperCase() || "WL";
-    const { start, end } = currentWeekBounds(now);
-    let attempt = 0;
-
-    while (attempt < 3) {
-        try {
-            return await prisma.$transaction(async (tx) => {
-                await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${user.id}))`;
-                const weeklyCount = await tx.laundryRequest.count({
-                    where: { userId: user.id, createdAt: { gte: start, lt: end } },
-                });
-                if (weeklyCount >= MAX_REQUESTS_PER_WEEK) {
-                    throw weeklyLimitError(weeklyCount);
-                }
-
-                const totalRequestCount = await tx.laundryRequest.count();
-                let suffix = totalRequestCount + 1;
-                let batchTag;
-                while (!batchTag) {
-                    const candidate = `${hostelCode}-${String(now.getFullYear()).slice(-2)}${String(suffix).padStart(2, "0")}`;
-                    const existing = await tx.laundryRequest.findUnique({ where: { batchTag: candidate }, select: { id: true } });
-                    if (!existing) batchTag = candidate;
-                    suffix += 1;
-                }
-
-                return tx.laundryRequest.create({
-                    data: {
-                        studentName: user.name,
-                        studentId: user.studentId,
-                        userId: user.id,
-                        room: user.room,
-                        hostel: user.hostel,
-                        phone: user.phone,
-                        items: JSON.stringify(data.items),
-                        pickupAt: new Date(data.pickupAt),
-                        dropOffAt: new Date(data.dropOffAt),
-                        expectedAt: new Date(data.expectedAt),
-                        notes: data.notes ?? "",
-                        batchTag,
-                    },
-                    include: { disputes: true },
-                });
-            }, { isolationLevel: "Serializable", maxWait: 5000, timeout: 10000 });
-        } catch (error) {
-            if (error?.code !== "P2034" || attempt === 2) throw error;
-            attempt += 1;
-        }
-    }
-}
-
 export async function POST(request) {
         try {
             const user = await getCurrentUser();
@@ -96,7 +52,26 @@ export async function POST(request) {
             const parsed = requestSchema.safeParse(body);
             if (!parsed.success)
                 return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Review the request details." }, { status: 400 });
-            const result = await createRequestWithWeeklyLimit({ user, data: parsed.data, now: new Date() });
+            const now = new Date();
+            const hostelCode = String(user.hostel ?? "WL").replace(/[^a-z]/gi, "").slice(0, 2).toUpperCase() || "WL";
+            const count = await prisma.laundryRequest.count();
+            const result = await prisma.laundryRequest.create({
+                data: {
+                    studentName: user.name,
+                    studentId: user.studentId,
+                    userId: user.id,
+                    room: user.room,
+                    hostel: user.hostel,
+                    phone: user.phone,
+                    items: JSON.stringify(parsed.data.items),
+                    pickupAt: new Date(parsed.data.pickupAt),
+                    dropOffAt: new Date(parsed.data.dropOffAt),
+                    expectedAt: new Date(parsed.data.expectedAt),
+                    notes: parsed.data.notes ?? "",
+                    batchTag: `${hostelCode}-${String(now.getFullYear()).slice(-2)}${String(count + 1).padStart(2, "0")}`,
+                },
+                include: { disputes: true },
+            });
             return NextResponse.json(result, { status: 201 });
         }
         catch (error) {
@@ -105,12 +80,6 @@ export async function POST(request) {
             }
             if (isDatabaseSchemaError(error)) {
                 return NextResponse.json({ error: "Database schema is not up to date. Run the database migration and try again." }, { status: 503 });
-            }
-            if (error?.code === "WEEKLY_REQUEST_LIMIT") {
-                return NextResponse.json({ error: error.message, code: error.code, weeklyCount: error.weeklyCount, weeklyLimit: MAX_REQUESTS_PER_WEEK }, { status: 429 });
-            }
-            if (error?.code === "P2034") {
-                return NextResponse.json({ error: "Another request was submitted at the same time. Please try again." }, { status: 409 });
             }
             return NextResponse.json({ error: "Could not create the laundry request. Try again." }, { status: 500 });
         }

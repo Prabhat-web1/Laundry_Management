@@ -53,6 +53,15 @@ function displayDateTimeOffset(hours) {
     const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
     return local.toISOString().slice(0, 16);
 }
+function localDateTimeValue(value) {
+    if (!value)
+        return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime()))
+        return "";
+    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+    return local.toISOString().slice(0, 16);
+}
 function statusTone(status) {
     if (status === "READY" || status === "DELIVERED" || status === "RESOLVED")
         return "green";
@@ -118,12 +127,15 @@ export default function LaundryDashboard({ landing: Landing = null }) {
         const next = new Map();
         const freshNotifications = [];
         requests.forEach((request) => {
-            const state = { status: request.status, updatedAt: request.updatedAt, createdAt: request.createdAt };
+            const state = { status: request.status, updatedAt: request.updatedAt, createdAt: request.createdAt, expectedDeliveryAt: request.expectedDeliveryAt };
             const prior = previous.get(request.id);
             if (notificationsReadyRef.current && !prior) {
                 freshNotifications.push({ id: `created-${request.id}-${request.createdAt}`, title: "Laundry request placed", body: `${request.batchTag} is now in your laundry queue.`, createdAt: request.createdAt });
             } else if (notificationsReadyRef.current && prior && prior.status !== request.status) {
                 freshNotifications.push({ id: `status-${request.id}-${request.updatedAt}`, title: `${request.batchTag} updated`, body: `Your batch is now ${stageLabels[request.status]}.`, createdAt: request.updatedAt });
+            }
+            if (notificationsReadyRef.current && prior && prior.expectedDeliveryAt !== request.expectedDeliveryAt && request.expectedDeliveryAt) {
+                freshNotifications.push({ id: `delivery-${request.id}-${request.updatedAt}`, title: `${request.batchTag} delivery updated`, body: `Expected delivery is now ${dateLabel(request.expectedDeliveryAt, true)}.`, createdAt: request.updatedAt });
             }
             next.set(request.id, state);
         });
@@ -139,8 +151,12 @@ export default function LaundryDashboard({ landing: Landing = null }) {
     });
     const logout = async () => { await api("/api/auth/logout", { method: "POST" }); queryClient.removeQueries({ queryKey: ["requests"] }); setNotifications([]); setNotificationOpen(false); setMobileNav(false); await session.refetch(); setTab("overview"); };
     const updateRequest = useMutation({
-        mutationFn: ({ id, status }) => api(`/api/requests/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
-        onSuccess: () => queryClient.invalidateQueries({ queryKey: ["requests"] }),
+        mutationFn: ({ id, ...changes }) => api(`/api/requests/${id}`, { method: "PATCH", body: JSON.stringify(changes) }),
+        onSuccess: (updated) => {
+            queryClient.invalidateQueries({ queryKey: ["requests"] });
+            if (detailRequest?.id === updated.id)
+                setDetailRequest(updated);
+        },
     });
     const deleteRequest = useMutation({
         mutationFn: (id) => api(`/api/requests/${id}`, { method: "DELETE" }),
@@ -165,6 +181,7 @@ export default function LaundryDashboard({ landing: Landing = null }) {
         help: "Reports & resolutions",
         operations: "Laundry operations",
         disputes: "Dispute desk",
+        "student-records": "Student records",
         notifications: "Notifications",
         profile: "Profile settings",
     };
@@ -188,7 +205,7 @@ export default function LaundryDashboard({ landing: Landing = null }) {
             ? <Landing theme={theme} onThemeToggle={() => setTheme((currentTheme) => currentTheme === "night" ? "day" : "night")} onGetStarted={openLogin} onLogin={openLogin} />
             : <LoginScreen onBack={returnToLanding} onSuccess={() => queryClient.invalidateQueries({ queryKey: ["session"] })}/>;
     const navItems = isStaff
-        ? [{ id: "overview", label: "Overview", icon: LayoutDashboard }, { id: "operations", label: "Laundry operations", icon: WashingMachine }, { id: "disputes", label: "Dispute desk", icon: FileWarning, count: openDisputes }, { id: "notifications", label: "Notifications", icon: Bell, count: unreadNotifications }, { id: "profile", label: "Profile settings", icon: Settings }]
+        ? [{ id: "overview", label: "Overview", icon: LayoutDashboard }, { id: "operations", label: "Laundry operations", icon: WashingMachine }, { id: "student-records", label: "Student records", icon: Search }, { id: "disputes", label: "Dispute desk", icon: FileWarning, count: openDisputes }, { id: "notifications", label: "Notifications", icon: Bell, count: unreadNotifications }, { id: "profile", label: "Profile settings", icon: Settings }]
         : [{ id: "overview", label: "Overview", icon: LayoutDashboard }, { id: "laundry", label: "My laundry", icon: Shirt }, { id: "help", label: "Reports & help", icon: CircleHelp, count: openDisputes }, { id: "notifications", label: "Notifications", icon: Bell, count: unreadNotifications }, { id: "profile", label: "Profile settings", icon: Settings }];
     return <div className={`app-shell ${theme === "night" ? "app-theme-night" : ""}`}>
 
@@ -228,7 +245,7 @@ export default function LaundryDashboard({ landing: Landing = null }) {
 
         </div>
 
-        {requestsQuery.isLoading && !["profile", "notifications"].includes(tab) ? <div className="content-loading"><span className="spinner"/>Loading laundry records…</div> : requestsQuery.error && !["profile", "notifications"].includes(tab) ? <div className="inline-error"><CircleHelp size={17}/>{requestsQuery.error.message}<button onClick={() => requestsQuery.refetch()}>Retry</button></div> : <>
+        {requestsQuery.isLoading && !["profile", "notifications", "student-records"].includes(tab) ? <div className="content-loading"><span className="spinner"/>Loading laundry records…</div> : requestsQuery.error && !["profile", "notifications", "student-records"].includes(tab) ? <div className="inline-error"><CircleHelp size={17}/>{requestsQuery.error.message}<button onClick={() => requestsQuery.refetch()}>Retry</button></div> : <>
 
           {tab === "overview" && <Overview user={user} requests={requests} disputes={disputes} activeRequests={activeRequests} readyCount={readyCount} openDisputes={openDisputes} latestRequest={latestRequest} isStaff={!!isStaff} onTab={setTab} onModal={setModal} onAdvance={(request) => {
                     const index = stages.indexOf(request.status);
@@ -246,6 +263,8 @@ export default function LaundryDashboard({ landing: Landing = null }) {
 
           {tab === "notifications" && <NotificationsPage notifications={notifications} onMarkAllRead={() => setNotifications((current) => current.map((notification) => ({ ...notification, read: true })))} />}
 
+          {tab === "student-records" && isStaff && <StudentRecords />}
+
           {tab === "profile" && <ProfileSettings user={user} isStaff={!!isStaff} />}
 
           <footer className="page-footer"><span>Made for Maple House</span><span><span className="footer-dot"/>Your laundry stays in view.</span></footer>
@@ -262,7 +281,7 @@ export default function LaundryDashboard({ landing: Landing = null }) {
 
     {modal === "dispute" && <DisputeModal requests={requests} onClose={() => setModal(null)} onCreated={() => { setModal(null); queryClient.invalidateQueries({ queryKey: ["requests"] }); setNotice("Your report is with the laundry team now."); }}/>}
 
-    {detailRequest && <RequestDetailsModal request={detailRequest} onClose={() => setDetailRequest(null)} canDelete={!isStaff} onDelete={(id) => {
+    {detailRequest && <RequestDetailsModal request={detailRequest} onClose={() => setDetailRequest(null)} isStaff={!!isStaff} onSaveDelivery={(expectedDeliveryAt) => updateRequest.mutate({ id: detailRequest.id, expectedDeliveryAt })} onSaveWeight={(recordedWeightKg) => updateRequest.mutate({ id: detailRequest.id, recordedWeightKg })} canDelete={!isStaff} onDelete={(id) => {
       if (window.confirm("Delete this laundry request? This cannot be undone.")) deleteRequest.mutate(id);
     }} deleteBusy={deleteRequest.isPending}/>} 
 
@@ -502,6 +521,27 @@ function LoginScreen({ onSuccess, onBack }) {
 function NotificationList({ notifications, onMarkAllRead, compact = false }) {
     return <div className={`notification-list ${compact ? "notification-list-compact" : ""}`}>{notifications.length ? notifications.map((notification) => <article className={`notification-item ${notification.read ? "notification-read" : ""}`} key={notification.id}><span className="notification-item-icon"><Bell size={15}/></span><div><strong>{notification.title}</strong><p>{notification.body}</p><small>{dateLabel(notification.createdAt, true)}</small></div></article>) : <div className="notification-empty"><Bell size={20}/><strong>All caught up</strong><span>Request and stage updates will appear here.</span></div>}{notifications.length > 0 && <button type="button" className="text-button notification-mark-read" onClick={onMarkAllRead}>Mark all as read <Check size={13}/></button>}</div>;
 }
+function StudentRecords() {
+    const [search, setSearch] = useState("");
+    const [studentId, setStudentId] = useState("");
+    const [filter, setFilter] = useState("ALL");
+    const recordsQuery = useQuery({
+        queryKey: ["student-records", studentId, filter],
+        queryFn: () => api(`/api/students/${encodeURIComponent(studentId)}?filter=${filter}`),
+        enabled: !!studentId,
+        retry: false,
+    });
+    const submit = (event) => {
+        event.preventDefault();
+        const normalized = search.trim().toUpperCase();
+        if (normalized)
+            setStudentId(normalized);
+    };
+    const student = recordsQuery.data?.student;
+    const requests = recordsQuery.data?.requests ?? [];
+    const disputeCount = requests.reduce((total, request) => total + request.disputes.length, 0);
+    return <section className="student-records-layout"><div className="panel student-records-search"><div><div className="panel-kicker">STAFF ONLY · SECURE LOOKUP</div><h2>Find a student record</h2><p>Search by the student’s unique ID to view their complete laundry history.</p></div><form className="student-search-form" onSubmit={submit}><label className="search-box"><Search size={15}/><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Enter Student ID" aria-label="Student ID"/></label><button className="button button-primary" disabled={!search.trim()}>Search records</button></form></div>{recordsQuery.isLoading && <div className="content-loading"><span className="spinner"/>Loading student records…</div>}{recordsQuery.error && <div className="inline-error"><CircleHelp size={17}/>{recordsQuery.error.message}<button onClick={() => recordsQuery.refetch()}>Retry</button></div>}{student && !recordsQuery.isLoading && <><div className="panel student-profile-card"><div className="profile-large-avatar">{student.name.split(" ").map((part) => part[0]).slice(0, 2).join("")}</div><div className="student-profile-copy"><div className="panel-kicker">STUDENT PROFILE</div><h2>{student.name}</h2><span>{student.studentId} · {student.hostel} · Room {student.room}</span><span>{student.email} · {student.phone || "No phone on file"}</span></div><div className="student-profile-stats"><strong>{requests.length}</strong><span>Requests shown</span><strong>{disputeCount}</strong><span>Disputes</span></div></div><div className="student-records-toolbar"><div><div className="panel-kicker">REQUEST HISTORY</div><h2>{student.name}’s laundry records</h2></div><div className="student-record-filter" role="group" aria-label="Filter student requests">{[["ALL", "All"], ["ACTIVE", "Active"], ["COMPLETED", "Completed"], ["DISPUTED", "Disputed"]].map(([value, label]) => <button type="button" key={value} className={filter === value ? "filter-active" : ""} onClick={() => setFilter(value)}>{label}</button>)}</div></div>{requests.length ? <div className="student-request-history">{requests.map((request) => <article className="panel student-record-card" key={request.id}><div className="student-record-head"><div><div className="panel-kicker">BATCH {request.batchTag}</div><h3>{quantityLabel(request)} items · {dateLabel(request.createdAt)}</h3></div><Badge tone={statusTone(request.status)}>{stageLabels[request.status]}</Badge></div><div className="student-record-facts"><div><span>Collection</span><strong>{dateLabel(request.pickupAt, true)}</strong></div><div><span>Collected</span><strong>{request.collectedAt ? dateLabel(request.collectedAt, true) : "Not recorded"}</strong></div><div><span>Expected delivery</span><strong>{dateLabel(request.expectedDeliveryAt || request.expectedAt, true)}</strong></div><div><span>Weight</span><strong>{request.recordedWeightKg ? `${request.recordedWeightKg} kg` : "Not recorded"}</strong></div></div><div className="student-record-items"><span>Items</span><strong>{itemList(request.items).map((item) => `${item.name} × ${item.quantity}`).join(", ")}</strong></div>{request.deliveryUpdates?.length > 0 && <div className="student-audit-list"><span>Delivery date audit</span>{request.deliveryUpdates.map((update) => <div key={update.id}><strong>{dateLabel(update.expectedDeliveryAt, true)}</strong><small>{dateLabel(update.changedAt, true)} · {update.staff?.name || "Staff"}</small></div>)}</div>}{request.disputes.length > 0 && <div className="student-dispute-list"><span>Disputes & resolutions</span>{request.disputes.map((dispute) => <div key={dispute.id}><strong>{dispute.issueType} · {dispute.itemName} <Badge tone={statusTone(dispute.status)}>{dispute.status.toLowerCase()}</Badge></strong><p>{dispute.description}</p>{dispute.resolution && <small>Resolution: {dispute.resolution}</small>}</div>)}</div>}</article>)}</div> : <div className="panel empty-table"><span className="empty-illustration"><Search size={22}/></span><strong>No requests match this filter</strong><span>Try another student record filter.</span></div>}</>}{!student && !recordsQuery.isLoading && !recordsQuery.error && <div className="panel student-records-empty"><span className="empty-illustration"><Search size={22}/></span><strong>Search a student to begin</strong><span>Student records, batch history, delivery updates, weights, and dispute resolutions will appear here.</span></div>}</section>;
+}
 function NotificationPopover({ notifications, onMarkAllRead, onClose }) {
     return <aside className="notification-popover" role="dialog" aria-label="Notifications"><div className="notification-popover-head"><div><div className="panel-kicker">LIVE UPDATES</div><h2>Notifications</h2></div><button type="button" className="icon-button" onClick={onClose} aria-label="Close notifications"><X size={16}/></button></div><NotificationList notifications={notifications.slice(0, 6)} onMarkAllRead={onMarkAllRead} compact /></aside>;
 }
@@ -541,12 +581,12 @@ function Overview({ user, requests, disputes, activeRequests, readyCount, openDi
 
       <div className="panel current-panel"><div className="panel-header"><div><div className="panel-kicker">{isStaff ? "NEXT UP IN THE QUEUE" : "YOUR LATEST BAG"}</div><h2>{latestRequest ? `${latestRequest.batchTag} is ${latestRequest.status === "READY" ? "ready" : latestRequest.status === "DELIVERED" ? "back with you" : "on the move"}` : "Your laundry journey starts here"}</h2></div>{latestRequest && <Badge tone={statusTone(latestRequest.status)}>{stageLabels[latestRequest.status]}</Badge>}</div>
 
-        {latestRequest ? <><div className="request-summary"><div className="laundry-glyph"><Shirt size={22}/></div><div className="request-summary-copy"><strong>{latestRequest.studentName} <span>· {latestRequest.room}</span></strong><span>{latestRequest.batchTag} <i /> {quantityLabel(latestRequest)} items <i /> {latestRequest.hostel}</span></div><button className="icon-button arrow-link" aria-label="View laundry details" onClick={() => onTab(isStaff ? "operations" : "laundry")}><ArrowRight size={18}/></button></div><LaundryTimeline status={latestRequest.status} expectedAt={latestRequest.expectedAt}/>{isStaff && <button className="button button-secondary full-width" disabled={busy || latestRequest.status === "DELIVERED"} onClick={() => onAdvance(latestRequest)}>{latestRequest.status === "DELIVERED" ? "Completed" : `Move to ${stageLabels[stages[stages.indexOf(latestRequest.status) + 1]]}`}<ArrowRight size={15}/></button>}</> : <div className="empty-card"><span className="empty-illustration"><Shirt size={25}/></span><strong>No bags in the wash yet</strong><span>Book a collection and keep track from the first pickup.</span>{!isStaff && <button className="text-button" onClick={() => onModal("request")}>Schedule a collection <ArrowRight size={14}/></button>}</div>}
+        {latestRequest ? <><div className="request-summary"><div className="laundry-glyph"><Shirt size={22}/></div><div className="request-summary-copy"><strong>{latestRequest.studentName} <span>· {latestRequest.room}</span></strong><span>{latestRequest.batchTag} <i /> {quantityLabel(latestRequest)} items <i /> {latestRequest.hostel}</span></div><button className="icon-button arrow-link" aria-label="View laundry details" onClick={() => onTab(isStaff ? "operations" : "laundry")}><ArrowRight size={18}/></button></div><LaundryTimeline status={latestRequest.status} expectedAt={latestRequest.expectedDeliveryAt || latestRequest.expectedAt}/>{isStaff && <button className="button button-secondary full-width" disabled={busy || latestRequest.status === "DELIVERED"} onClick={() => onAdvance(latestRequest)}>{latestRequest.status === "DELIVERED" ? "Completed" : `Move to ${stageLabels[stages[stages.indexOf(latestRequest.status) + 1]]}`}<ArrowRight size={15}/></button>}</> : <div className="empty-card"><span className="empty-illustration"><Shirt size={25}/></span><strong>No bags in the wash yet</strong><span>Book a collection and keep track from the first pickup.</span>{!isStaff && <button className="text-button" onClick={() => onModal("request")}>Schedule a collection <ArrowRight size={14}/></button>}</div>}
 
       </div>
       <div className="panel side-panel"><div className="panel-header"><div><div className="panel-kicker">{isStaff ? "TODAY AT THE DESK" : "THE LITTLE DETAILS"}</div><h2>{isStaff ? "Laundry desk" : "Pickup & drop-off"}</h2></div><span className="panel-soft-icon"><Clock3 size={18}/></span></div>
         <div className="schedule-card"><div className="schedule-date"><span>{latestRequest ? dateLabel(latestRequest.pickupAt).split(" ")[0] : "—"}</span><small>{latestRequest ? dateLabel(latestRequest.pickupAt).split(" ").slice(1).join(" ").toUpperCase() : "NO PICKUP"}</small></div><div className="schedule-info"><strong>{latestRequest ? "Collection window" : "Collection window"}</strong><span>{latestRequest ? dateLabel(latestRequest.pickupAt, true) : "Choose a time that works for you"}</span><Badge tone={latestRequest ? "green" : "neutral"}>{latestRequest ? "Scheduled" : "Not booked"}</Badge></div></div>
-        <div className="schedule-row"><span className="schedule-icon"><PackageCheck size={16}/></span><div><strong>{latestRequest ? "Expected back" : "Clear return times"}</strong><span>{latestRequest ? dateLabel(latestRequest.expectedAt, true) : "See an ETA before clothes leave your hands."}</span></div><span className="schedule-arrow"><ArrowRight size={15}/></span></div>
+        <div className="schedule-row"><span className="schedule-icon"><PackageCheck size={16}/></span><div><strong>{latestRequest ? "Expected delivery" : "Clear return times"}</strong><span>{latestRequest ? dateLabel(latestRequest.expectedDeliveryAt || latestRequest.expectedAt, true) : "See an ETA before clothes leave your hands."}</span></div><span className="schedule-arrow"><ArrowRight size={15}/></span></div>
         <div className="assurance"><div className="assurance-check"><Check size={14}/></div><span><strong>A tag stays with your bag</strong>Each batch has its own tracking ID.</span></div>
         {!isStaff && <button className="button button-primary full-width schedule-cta" onClick={() => onModal("request")}><Plus size={16}/>Plan a collection</button>}
 
@@ -582,7 +622,7 @@ function LaundryList({ requests, isStaff, onSelect, onAdvance, busy }) {
     });
     return <section className="panel table-panel"><div className="table-toolbar"><div><div className="panel-kicker">{isStaff ? "ALL HOSTELS · EVERY ACTIVE BATCH" : "YOUR COLLECTIONS · EVERY ITEM ACCOUNTED FOR"}</div><h2>{isStaff ? "Batch tracker" : "Laundry requests"}</h2></div><div className="table-controls"><label className="search-box"><Search size={15}/><input placeholder={isStaff ? "Search batch or student" : "Search your laundry"} value={search} onChange={(event) => setSearch(event.target.value)}/></label><div className="select-wrap"><select value={filter} onChange={(event) => setFilter(event.target.value)} aria-label="Filter laundry by status"><option value="ALL">All stages</option>{stages.map((stage) => <option value={stage} key={stage}>{stageLabels[stage]}</option>)}</select><ChevronDown size={14}/></div></div></div>
 
-    {filtered.length ? <div className="request-table-wrap"><table className="request-table"><thead><tr><th>BATCH / STUDENT</th><th>ITEMS</th><th>COLLECTED</th><th>EXPECTED BACK</th><th>STAGE</th><th>{isStaff ? "UPDATE" : ""}</th></tr></thead><tbody>{filtered.map((request) => <tr key={request.id}><td><div className="batch-cell"><span className="table-icon"><Shirt size={16}/></span><div><strong>{request.batchTag}</strong><span>{isStaff ? `${request.studentName} · Room ${request.room}` : request.hostel}</span></div></div></td><td><strong>{quantityLabel(request)} pieces</strong><small>{itemList(request.items).map((item) => item.name).join(", ")}</small></td><td>{dateLabel(request.pickupAt)}</td><td><strong>{dateLabel(request.expectedAt)}</strong><small>{dateLabel(request.expectedAt, true).split(", ").slice(-1)}</small></td><td><Badge tone={statusTone(request.status)}>{stageLabels[request.status]}</Badge></td><td>{isStaff && request.status !== "DELIVERED" ? <button className="advance-button" disabled={busy} onClick={() => onAdvance(request)}>{stages[stages.indexOf(request.status) + 1] === "DELIVERED" ? "Deliver" : "Advance"}<ArrowRight size={13}/></button> : isStaff ? <span className="delivered-mark"><CheckCircle2 size={16}/>Done</span> : <button className="icon-button row-open" title="View this batch" aria-label={`View batch ${request.batchTag}`} onClick={() => onSelect(request)}><ChevronRight size={17}/></button>}</td></tr>)}</tbody></table></div> : <div className="empty-table"><span className="empty-illustration"><Search size={22}/></span><strong>No laundry found</strong><span>Try another name or stage.</span></div>}
+    {filtered.length ? <div className="request-table-wrap"><table className="request-table"><thead><tr><th>BATCH / STUDENT</th><th>ITEMS</th><th>COLLECTED</th><th>EXPECTED DELIVERY</th><th>STAGE</th><th>{isStaff ? "UPDATE" : ""}</th></tr></thead><tbody>{filtered.map((request) => <tr key={request.id}><td><div className="batch-cell"><span className="table-icon"><Shirt size={16}/></span><div><strong>{request.batchTag}</strong><span>{isStaff ? `${request.studentName} · Room ${request.room}` : request.hostel}</span></div></div></td><td><strong>{quantityLabel(request)} pieces</strong><small>{itemList(request.items).map((item) => item.name).join(", ")}</small></td><td>{dateLabel(request.pickupAt)}</td><td><strong>{dateLabel(request.expectedDeliveryAt || request.expectedAt)}</strong><small>{dateLabel(request.expectedDeliveryAt || request.expectedAt, true).split(", ").slice(-1)}</small></td><td><Badge tone={statusTone(request.status)}>{stageLabels[request.status]}</Badge></td><td>{isStaff ? <div className="staff-row-actions"><button className="icon-button row-open" title="View batch details" aria-label={`View batch ${request.batchTag}`} onClick={() => onSelect(request)}><ChevronRight size={17}/></button>{request.status !== "DELIVERED" ? <button className="advance-button" disabled={busy} onClick={() => onAdvance(request)}>{stages[stages.indexOf(request.status) + 1] === "DELIVERED" ? "Deliver" : "Advance"}<ArrowRight size={13}/></button> : <span className="delivered-mark"><CheckCircle2 size={16}/>Done</span>}</div> : <button className="icon-button row-open" title="View this batch" aria-label={`View batch ${request.batchTag}`} onClick={() => onSelect(request)}><ChevronRight size={17}/></button>}</td></tr>)}</tbody></table></div> : <div className="empty-table"><span className="empty-illustration"><Search size={22}/></span><strong>No laundry found</strong><span>Try another name or stage.</span></div>}
 
     <div className="table-foot"><span>Showing {filtered.length} of {requests.length} batches</span><span>{isStaff ? "Advance a batch as it moves through the laundry." : "Batch tags and return times stay attached to each request."}</span></div>
 
@@ -596,13 +636,25 @@ function DisputeDesk({ disputes, isStaff, onModal, onUpdate, busy }) {
 
   </div></div><aside className="panel resolution-sidebar"><span className="resolution-art"><span /><span /><span /></span><div className="panel-kicker">A FAIR FOLLOW-THROUGH</div><h2>{isStaff ? "Make the next step clear." : "Something not quite right?"}</h2><p>{isStaff ? "Keep updates attached to the report. Students can follow the investigation without chasing the laundry desk." : "Tell us which item and what happened. The laundry team will investigate and leave updates right here."}</p><div className="resolution-steps"><span><i>01</i>{isStaff ? "Check the batch" : "Choose your batch"}</span><span><i>02</i>{isStaff ? "Investigate & update" : "Describe the issue"}</span><span><i>03</i>{isStaff ? "Record a resolution" : "Follow the resolution"}</span></div>{!isStaff && <button className="button button-secondary full-width" onClick={onModal}><FileWarning size={15}/>Start a missing or damage report</button>}</aside></section>;
 }
-function RequestDetailsModal({ request, onClose, canDelete = false, onDelete, deleteBusy = false }) {
+function RequestDetailsModal({ request, onClose, isStaff = false, onSaveDelivery, onSaveWeight, canDelete = false, onDelete, deleteBusy = false }) {
     const items = itemList(request.items);
-    return <Modal title={request.batchTag} eyebrow="BATCH DETAILS · TRACKING" onClose={onClose}><div className="details-content"><div className="details-status"><div><Badge tone={statusTone(request.status)}>{stageLabels[request.status]}</Badge><p>{stageHints[request.status]}</p></div><div className="details-tag"><PackageCheck size={19}/><span>Tagged batch</span></div></div><LaundryTimeline status={request.status} expectedAt={request.expectedAt}/><div className="details-section"><div className="panel-kicker">ITEMS IN THIS BATCH · {quantityLabel(request)} TOTAL</div>{items.map((item, index) => <div className="detail-item" key={`${item.name}-${index}`}><span className="detail-item-icon"><Shirt size={15}/></span><strong>{item.name}</strong><span>× {item.quantity}</span></div>)}</div><div className="details-grid"><div><span>Collection window</span><strong>{dateLabel(request.pickupAt, true)}</strong></div><div><span>Drop-off at laundry</span><strong>{dateLabel(request.dropOffAt, true)}</strong></div><div><span>Expected completion</span><strong>{dateLabel(request.expectedAt, true)}</strong></div><div><span>Return location</span><strong>{request.hostel} · Room {request.room}</strong></div></div>{request.notes && <div className="details-notes"><strong>Care notes</strong><p>{request.notes}</p></div>}<div className="details-created">Request opened {dateLabel(request.createdAt, true)} <span>·</span> tag stays with your laundry through handover</div><div className="modal-actions">{canDelete && request.status === "REQUESTED" && <button type="button" className="button button-danger" disabled={deleteBusy} onClick={() => onDelete?.(request.id)}><Trash2 size={14}/>{deleteBusy ? "Deleting…" : "Delete request"}</button>}<button className="button button-primary" onClick={onClose}>Done</button></div></div></Modal>;
+    const [deliveryValue, setDeliveryValue] = useState(localDateTimeValue(request.expectedDeliveryAt));
+    const [weightValue, setWeightValue] = useState(request.recordedWeightKg ?? "");
+    const collectionTime = request.collectedAt || (request.status !== "REQUESTED" ? request.updatedAt : null);
+    const minDelivery = localDateTimeValue(collectionTime);
+    const maxDelivery = collectionTime ? localDateTimeValue(new Date(new Date(collectionTime).getTime() + 7 * 24 * 60 * 60 * 1000)) : "";
+    const saveDelivery = () => {
+        if (deliveryValue)
+            onSaveDelivery?.(new Date(deliveryValue).toISOString());
+    };
+    const saveWeight = () => {
+        if (weightValue !== "")
+            onSaveWeight?.(Number(weightValue));
+    };
+    return <Modal title={request.batchTag} eyebrow="BATCH DETAILS · TRACKING" onClose={onClose}><div className="details-content"><div className="details-status"><div><Badge tone={statusTone(request.status)}>{stageLabels[request.status]}</Badge><p>{stageHints[request.status]}</p></div><div className="details-tag"><PackageCheck size={19}/><span>Tagged batch</span></div></div><LaundryTimeline status={request.status} expectedAt={request.expectedDeliveryAt || request.expectedAt}/><div className="details-section"><div className="panel-kicker">ITEMS IN THIS BATCH · {quantityLabel(request)} TOTAL</div>{items.map((item, index) => <div className="detail-item" key={`${item.name}-${index}`}><span className="detail-item-icon"><Shirt size={15}/></span><strong>{item.name}</strong><span>× {item.quantity}</span></div>)}</div><div className="details-grid"><div><span>Collection window</span><strong>{dateLabel(request.pickupAt, true)}</strong></div><div><span>Actual collection</span><strong>{collectionTime ? dateLabel(collectionTime, true) : "Not collected yet"}</strong></div><div><span>Drop-off at laundry</span><strong>{dateLabel(request.dropOffAt, true)}</strong></div><div><span>Expected delivery</span><strong>{dateLabel(request.expectedDeliveryAt || request.expectedAt, true)}</strong></div><div><span>Recorded weight</span><strong>{request.recordedWeightKg ? `${request.recordedWeightKg} kg` : "Not recorded"}</strong></div><div><span>Return location</span><strong>{request.hostel} · Room {request.room}</strong></div></div>{isStaff && <div className="staff-edit-panel"><div className="panel-kicker">STAFF UPDATES</div><div className="staff-edit-grid"><label>Expected delivery<input type="datetime-local" value={deliveryValue} min={minDelivery} max={maxDelivery} disabled={!collectionTime} onChange={(event) => setDeliveryValue(event.target.value)}/><small>{collectionTime ? "Choose a time from collection through the next 7 days." : "Advance this batch to Collected before setting delivery."}</small></label><button type="button" className="button button-secondary" disabled={!collectionTime || !deliveryValue} onClick={saveDelivery}>Save delivery</button><label>Recorded weight (kg)<input type="number" min="0.01" max="100" step="0.01" value={weightValue} onChange={(event) => setWeightValue(event.target.value)}/><small>Positive values up to 100 kg.</small></label><button type="button" className="button button-secondary" disabled={weightValue === ""} onClick={saveWeight}>Save weight</button></div></div>}{isStaff && request.deliveryUpdates?.length > 0 && <div className="delivery-history"><div className="panel-kicker">DELIVERY DATE HISTORY</div>{request.deliveryUpdates.map((update) => <div className="delivery-history-row" key={update.id}><div><strong>{dateLabel(update.expectedDeliveryAt, true)}</strong><span>{dateLabel(update.changedAt, true)} · {update.staff?.name || "Staff"}</span></div><Badge tone="neutral">Updated</Badge></div>)}</div>}{request.notes && <div className="details-notes"><strong>Care notes</strong><p>{request.notes}</p></div>}<div className="details-created">Request opened {dateLabel(request.createdAt, true)} <span>·</span> tag stays with your laundry through handover</div><div className="modal-actions">{canDelete && request.status === "REQUESTED" && <button type="button" className="button button-danger" disabled={deleteBusy} onClick={() => onDelete?.(request.id)}><Trash2 size={14}/>{deleteBusy ? "Deleting…" : "Delete request"}</button>}<button className="button button-primary" onClick={onClose}>Done</button></div></div></Modal>;
 }
 function RequestModal({ user, onClose, onCreated }) {
     const [items, setItems] = useState([{ name: "", quantity: 1 }]);
-    const itemTotal = items.reduce((total, item) => total + (Number(item.quantity) || 0), 0);
     const [pickupAt, setPickupAt] = useState(displayDateTimeOffset(2));
     const [dropOffAt, setDropOffAt] = useState(displayDateTimeOffset(4));
     const [expectedAt, setExpectedAt] = useState(displayDateTimeOffset(30));
@@ -612,10 +664,6 @@ function RequestModal({ user, onClose, onCreated }) {
     const submit = (event) => {
         event.preventDefault();
         setError("");
-        if (itemTotal > 10) {
-            setError("A laundry request can contain a maximum of 10 clothes.");
-            return;
-        }
         const payload = { items, pickupAt: new Date(pickupAt).toISOString(), dropOffAt: new Date(dropOffAt).toISOString(), expectedAt: new Date(expectedAt).toISOString(), notes };
         const parsed = requestSchema.safeParse(payload);
         if (!parsed.success) {
