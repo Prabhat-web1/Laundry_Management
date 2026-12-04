@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { isDatabaseSchemaError, isDatabaseUnavailable } from "@/lib/prisma-errors";
+import { createQrPayload } from "@/lib/qr";
 
 const stages = ["REQUESTED", "COLLECTED", "WASHING", "DRYING", "READY", "DELIVERED"];
 const DELIVERY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -114,7 +115,7 @@ export async function PATCH(request, { params }) {
       return updated;
     });
 
-    return NextResponse.json(result);
+    return NextResponse.json({ ...result, qrPayload: createQrPayload(result) });
   } catch (error) {
     if (isDatabaseUnavailable(error)) {
       return NextResponse.json({ error: "Database is temporarily unavailable. Please try again." }, { status: 503 });
