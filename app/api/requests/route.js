@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { requestSchema, validateRequestSchedule } from "@/lib/validation";
 import { currentWeekBounds, MAX_BATCHES_PER_WEEK, weeklyLimitError } from "@/lib/request-limits";
+import { createQrPayload } from "@/lib/qr";
 import { isDatabaseSchemaError, isDatabaseUnavailable } from "@/lib/prisma-errors";
 
 export const dynamic = "force-dynamic";
@@ -28,7 +29,7 @@ export async function GET(request) {
                 orderBy: { createdAt: "desc" },
             });
             
-            return NextResponse.json(requests);
+            return NextResponse.json(requests.map((request) => ({ ...request, qrPayload: createQrPayload(request) })));
         }
         catch (error) {
             console.error("Load laundry requests error:", error);
@@ -108,7 +109,7 @@ export async function POST(request) {
             if (scheduleError)
                 return NextResponse.json({ error: scheduleError }, { status: 400 });
             const result = await createRequestWithWeeklyLimit({ user, data: parsed.data, now });
-            return NextResponse.json(result, { status: 201 });
+            return NextResponse.json({ ...result, qrPayload: createQrPayload(result) }, { status: 201 });
         }
         catch (error) {
             if (isDatabaseUnavailable(error)) {

@@ -1,5 +1,7 @@
 "use client";
 import { ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Camera, Check, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Clock3, Droplets, FileWarning, ImagePlus, LayoutDashboard, LogOut, Menu, Moon, PackageCheck, Plus, Search, Settings, ShieldCheck, Shirt, Sparkles, Sun, Trash2, WashingMachine, X, } from "lucide-react";
+import QRCode from "qrcode";
+import { Html5Qrcode } from "html5-qrcode";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { disputeSchema, loginSchema, requestSchema, registerSchema, validateRequestSchedule, } from "@/lib/validation";
@@ -34,6 +36,7 @@ async function api(url, init) {
         const error = new Error(data?.error || `Request failed with status ${response.status}.`);
         error.code = data?.code;
         error.status = response.status;
+        error.data = data;
         throw error;
     }
     return data ?? {};
@@ -183,7 +186,7 @@ export default function LaundryDashboard({ landing: Landing = null }) {
     const activeRequests = requests.filter((request) => request.status !== "DELIVERED");
     const readyCount = requests.filter((request) => request.status === "READY").length;
     const openDisputes = disputes.filter(({ status }) => status !== "RESOLVED").length;
-    const latestRequest = activeRequests[0] ?? requests[0];
+    const latestRequest = isStaff ? (activeRequests.find((request) => request.status !== "REQUESTED") ?? requests.find((request) => request.status !== "REQUESTED")) : (activeRequests[0] ?? requests[0]);
     const titleMap = {
         overview: isStaff ? "Operations overview" : "Your laundry, sorted",
         laundry: isStaff ? "All laundry" : "My laundry",
@@ -262,6 +265,8 @@ export default function LaundryDashboard({ landing: Landing = null }) {
                         updateRequest.mutate({ id: request.id, status: stages[index + 1] });
                 }} busy={updateRequest.isPending}/>}
 
+          {tab === "operations" && isStaff && <StaffQrScanner onCollected={(request, duplicate) => { setDetailRequest(request); queryClient.invalidateQueries({ queryKey: ["requests"] }); setNotice(duplicate ? "This batch was already collected; showing the verified request." : `${request.batchTag} verified and marked collected.`); }} />}
+
           {(tab === "laundry" || tab === "operations") && <LaundryList requests={requests} isStaff={!!isStaff} onSelect={setDetailRequest} onAdvance={(request) => {
                     const index = stages.indexOf(request.status);
                     if (index < stages.length - 1)
@@ -286,7 +291,7 @@ export default function LaundryDashboard({ landing: Landing = null }) {
 
     {mobileNav && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMobileNav(false)}/>}
 
-    {modal === "request" && <RequestModalWithPhotos user={user} onClose={() => setModal(null)} onCreated={(_created, photoError) => { setModal(null); setTab("laundry"); queryClient.invalidateQueries({ queryKey: ["requests"] }); setNotice(photoError ? `Your request was created, but ${photoError}` : "Your request is in. Its batch tag is ready to track."); }}/>} 
+    {modal === "request" && <RequestModalWithPhotos user={user} onClose={() => setModal(null)} onCreated={(_created, photoError) => { setModal(null); setTab("overview"); queryClient.invalidateQueries({ queryKey: ["requests"] }); setNotice(photoError ? `Your request was created, but ${photoError}` : "Your request is in. Its batch tag and QR code are ready."); }}/>} 
 
     {modal === "dispute" && <DisputeModal requests={requests} onClose={() => setModal(null)} onCreated={() => { setModal(null); queryClient.invalidateQueries({ queryKey: ["requests"] }); setNotice("Your report is with the laundry team now."); }}/>}
 
@@ -294,6 +299,7 @@ export default function LaundryDashboard({ landing: Landing = null }) {
       if (window.confirm("Delete this laundry request? This cannot be undone.")) deleteRequest.mutate(id);
     }} deleteBusy={deleteRequest.isPending}/>} 
     {detailRequest && <BatchPhotoPanel request={detailRequest} canUploadReturn={!!isStaff} onPhotosUpdated={(photos) => { setDetailRequest((current) => current ? { ...current, photos } : current); queryClient.invalidateQueries({ queryKey: ["requests"] }); }} />} 
+    {detailRequest && !isStaff && <BatchQrPanel request={detailRequest} />}
 
   </div>;
 }
@@ -531,6 +537,79 @@ function LoginScreen({ onSuccess, onBack }) {
 function NotificationList({ notifications, onMarkAllRead, compact = false }) {
     return <div className={`notification-list ${compact ? "notification-list-compact" : ""}`}>{notifications.length ? notifications.map((notification) => <article className={`notification-item ${notification.read ? "notification-read" : ""}`} key={notification.id}><span className="notification-item-icon"><Bell size={15}/></span><div><strong>{notification.title}</strong><p>{notification.body}</p><small>{dateLabel(notification.createdAt, true)}</small></div></article>) : <div className="notification-empty"><Bell size={20}/><strong>All caught up</strong><span>Request and stage updates will appear here.</span></div>}{notifications.length > 0 && <button type="button" className="text-button notification-mark-read" onClick={onMarkAllRead}>Mark all as read <Check size={13}/></button>}</div>;
 }
+function BatchQrCard({ request, compact = false }) {
+    const [qrSrc, setQrSrc] = useState("");
+    useEffect(() => {
+        let active = true;
+        if (!request?.qrPayload) {
+            setQrSrc("");
+            return () => { active = false; };
+        }
+        QRCode.toDataURL(request.qrPayload, { width: compact ? 168 : 220, margin: 1, errorCorrectionLevel: "M" })
+            .then((value) => { if (active) setQrSrc(value); })
+            .catch(() => { if (active) setQrSrc(""); });
+        return () => { active = false; };
+    }, [request?.qrPayload, compact]);
+    if (!request?.qrPayload)
+        return null;
+    return <section className={`batch-qr-card ${compact ? "batch-qr-card-compact" : ""}`}><div className="batch-qr-copy"><div className="panel-kicker">BATCH COLLECTION QR</div><h3>Scan to collect {request.batchTag}</h3><p>Staff scan this verified code to open the request and move it from Placed to Collected.</p></div>{qrSrc ? <img className="batch-qr-image" src={qrSrc} alt={`Collection QR code for ${request.batchTag}`}/> : <span className="spinner"/>}<div className="batch-qr-meta"><span>{request.studentId}</span><span>{quantityLabel(request)} clothes</span><span>{dateLabel(request.dropOffAt, true)}</span></div>{qrSrc && <a className="text-button" href={qrSrc} download={`${request.batchTag}-collection-qr.png`}>Download QR</a>}</section>;
+}
+function BatchQrPanel({ request }) {
+    return <aside className="batch-qr-float"><BatchQrCard request={request}/></aside>;
+}
+function StaffQrScanner({ onCollected }) {
+    const [scannerOpen, setScannerOpen] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+    const scannerRef = useRef(null);
+    const processingRef = useRef(false);
+    useEffect(() => {
+        if (!scannerOpen)
+            return undefined;
+        let cancelled = false;
+        const scanner = new Html5Qrcode("staff-qr-reader");
+        scannerRef.current = scanner;
+        const stopScanner = async () => {
+            try { await scanner.stop(); } catch { /* scanner may already be stopped */ }
+            try { scanner.clear(); } catch { /* no-op */ }
+        };
+        scanner.start({ facingMode: "environment" }, { fps: 10, qrbox: { width: 250, height: 250 } }, async (decodedText) => {
+            if (cancelled || processingRef.current)
+                return;
+            processingRef.current = true;
+            setBusy(true);
+            setError("");
+            await stopScanner();
+            setScannerOpen(false);
+            try {
+                const result = await api("/api/requests/scan", { method: "POST", body: JSON.stringify({ qrPayload: decodedText }) });
+                onCollected(result.request, false);
+            } catch (scanError) {
+                if (scanError.status === 409 && scanError.data?.request)
+                    onCollected(scanError.data.request, true);
+                setError(scanError.message);
+            } finally {
+                processingRef.current = false;
+                setBusy(false);
+            }
+        }, () => undefined).catch(() => {
+            if (!cancelled) {
+                setError("Camera access was unavailable. Check browser permissions and try again.");
+                setScannerOpen(false);
+            }
+        });
+        return () => {
+            cancelled = true;
+            scanner.stop().catch(() => undefined);
+            scannerRef.current = null;
+        };
+    }, [scannerOpen, onCollected]);
+    const closeScanner = () => {
+        scannerRef.current?.stop().catch(() => undefined);
+        setScannerOpen(false);
+    };
+    return <section className="panel qr-scanner-panel"><div className="qr-scanner-head"><div><div className="panel-kicker">STAFF COLLECTION CHECK-IN</div><h2>Scan a batch QR</h2><p>Scan the student’s code to verify the request and mark it Collected.</p></div><Badge tone="neutral">Staff only</Badge></div>{scannerOpen ? <><div id="staff-qr-reader" className="qr-reader"/><button type="button" className="button button-secondary" onClick={closeScanner}>Stop scanner</button></> : <button type="button" className="button button-primary" onClick={() => { setError(""); setScannerOpen(true); }}>Open camera scanner</button>}{busy && <div className="qr-scanner-status"><span className="spinner"/>Verifying batch…</div>}{error && <div className="form-error"><CircleHelp size={14}/>{error}</div>}</section>;
+}
 function DemoPhotoGallery({ photos = [], batchTag, compact = false }) {
     if (!photos.length)
         return null;
@@ -610,7 +689,7 @@ function Overview({ user, requests, disputes, activeRequests, readyCount, openDi
 
       <div className="panel current-panel"><div className="panel-header"><div><div className="panel-kicker">{isStaff ? "NEXT UP IN THE QUEUE" : "YOUR LATEST BAG"}</div><h2>{latestRequest ? `${latestRequest.batchTag} is ${latestRequest.status === "READY" ? "ready" : latestRequest.status === "DELIVERED" ? "back with you" : "on the move"}` : "Your laundry journey starts here"}</h2></div>{latestRequest && <Badge tone={statusTone(latestRequest.status)}>{stageLabels[latestRequest.status]}</Badge>}</div>
 
-        {latestRequest ? <><div className="request-summary"><div className="laundry-glyph"><Shirt size={22}/></div><div className="request-summary-copy"><strong>{latestRequest.studentName} <span>· {latestRequest.room}</span></strong><span>{latestRequest.batchTag} <i /> {quantityLabel(latestRequest)} items <i /> {latestRequest.hostel}</span></div><button className="icon-button arrow-link" aria-label="View laundry details" onClick={() => onTab(isStaff ? "operations" : "laundry")}><ArrowRight size={18}/></button></div><LaundryTimeline status={latestRequest.status} expectedAt={latestRequest.expectedDeliveryAt || latestRequest.expectedAt}/><DemoPhotoGallery photos={latestRequest.photos} batchTag={latestRequest.batchTag} compact/>{isStaff && <button className="button button-secondary full-width" disabled={busy || latestRequest.status === "DELIVERED"} onClick={() => onAdvance(latestRequest)}>{latestRequest.status === "DELIVERED" ? "Completed" : `Move to ${stageLabels[stages[stages.indexOf(latestRequest.status) + 1]]}`}<ArrowRight size={15}/></button>}</> : <div className="empty-card"><span className="empty-illustration"><Shirt size={25}/></span><strong>No bags in the wash yet</strong><span>Book a collection and keep track from the first pickup.</span>{!isStaff && <button className="text-button" onClick={() => onModal("request")}>Schedule a collection <ArrowRight size={14}/></button>}</div>}
+        {latestRequest ? <><div className="request-summary"><div className="laundry-glyph"><Shirt size={22}/></div><div className="request-summary-copy"><strong>{latestRequest.studentName} <span>· {latestRequest.room}</span></strong><span>{latestRequest.batchTag} <i /> {quantityLabel(latestRequest)} items <i /> {latestRequest.hostel}</span></div><button className="icon-button arrow-link" aria-label="View laundry details" onClick={() => onTab(isStaff ? "operations" : "laundry")}><ArrowRight size={18}/></button></div><LaundryTimeline status={latestRequest.status} expectedAt={latestRequest.expectedDeliveryAt || latestRequest.expectedAt}/>{!isStaff && <BatchQrCard request={latestRequest} compact/>}<DemoPhotoGallery photos={latestRequest.photos} batchTag={latestRequest.batchTag} compact/>{isStaff && <button className="button button-secondary full-width" disabled={busy || latestRequest.status === "DELIVERED"} onClick={() => onAdvance(latestRequest)}>{latestRequest.status === "DELIVERED" ? "Completed" : `Move to ${stageLabels[stages[stages.indexOf(latestRequest.status) + 1]]}`}<ArrowRight size={15}/></button>}</> : <div className="empty-card"><span className="empty-illustration"><Shirt size={25}/></span><strong>No bags in the wash yet</strong><span>Book a collection and keep track from the first pickup.</span>{!isStaff && <button className="text-button" onClick={() => onModal("request")}>Schedule a collection <ArrowRight size={14}/></button>}</div>}
 
       </div>
       <div className="panel side-panel"><div className="panel-header"><div><div className="panel-kicker">{isStaff ? "TODAY AT THE DESK" : "THE LITTLE DETAILS"}</div><h2>{isStaff ? "Laundry desk" : "Pickup & drop-off"}</h2></div><span className="panel-soft-icon"><Clock3 size={18}/></span></div>
@@ -644,7 +723,8 @@ function LaundryTimeline({ status, expectedAt }) {
 function LaundryList({ requests, isStaff, onSelect, onAdvance, busy }) {
     const [search, setSearch] = useState("");
     const [filter, setFilter] = useState("ALL");
-    const filtered = requests.filter((request) => {
+    const visibleRequests = isStaff ? requests.filter((request) => request.status !== "REQUESTED") : requests;
+    const filtered = visibleRequests.filter((request) => {
         const query = search.toLowerCase();
         const matchesSearch = `${request.batchTag} ${request.studentName} ${request.room} ${request.hostel}`.toLowerCase().includes(query);
         return matchesSearch && (filter === "ALL" || request.status === filter);
@@ -653,7 +733,7 @@ function LaundryList({ requests, isStaff, onSelect, onAdvance, busy }) {
 
     {filtered.length ? <div className="request-table-wrap"><table className="request-table"><thead><tr><th>BATCH / STUDENT</th><th>ITEMS</th><th>COLLECTED</th><th>EXPECTED DELIVERY</th><th>STAGE</th><th>{isStaff ? "UPDATE" : ""}</th></tr></thead><tbody>{filtered.map((request) => <tr key={request.id}><td><div className="batch-cell"><span className="table-icon"><Shirt size={16}/></span><div><strong>{request.batchTag}</strong><span>{isStaff ? `${request.studentName} · Room ${request.room}` : request.hostel}</span></div></div></td><td><strong>{quantityLabel(request)} pieces</strong><small>{itemList(request.items).map((item) => item.name).join(", ")}</small></td><td>{dateLabel(request.pickupAt)}</td><td><strong>{dateLabel(request.expectedDeliveryAt || request.expectedAt)}</strong><small>{dateLabel(request.expectedDeliveryAt || request.expectedAt, true).split(", ").slice(-1)}</small></td><td><Badge tone={statusTone(request.status)}>{stageLabels[request.status]}</Badge></td><td>{isStaff ? <div className="staff-row-actions"><button className="icon-button row-open" title="View batch details" aria-label={`View batch ${request.batchTag}`} onClick={() => onSelect(request)}><ChevronRight size={17}/></button>{request.status !== "DELIVERED" ? <button className="advance-button" disabled={busy} onClick={() => onAdvance(request)}>{stages[stages.indexOf(request.status) + 1] === "DELIVERED" ? "Deliver" : "Advance"}<ArrowRight size={13}/></button> : <span className="delivered-mark"><CheckCircle2 size={16}/>Done</span>}</div> : <button className="icon-button row-open" title="View this batch" aria-label={`View batch ${request.batchTag}`} onClick={() => onSelect(request)}><ChevronRight size={17}/></button>}</td></tr>)}</tbody></table></div> : <div className="empty-table"><span className="empty-illustration"><Search size={22}/></span><strong>No laundry found</strong><span>Try another name or stage.</span></div>}
 
-    <div className="table-foot"><span>Showing {filtered.length} of {requests.length} batches</span><span>{isStaff ? "Advance a batch as it moves through the laundry." : "Batch tags and return times stay attached to each request."}</span></div>
+    <div className="table-foot"><span>Showing {filtered.length} of {visibleRequests.length} batches</span><span>{isStaff ? "Scan a placed batch to verify collection, then advance it as it moves through the laundry." : "Batch tags and return times stay attached to each request."}</span></div>
 
   </section>;
 }
